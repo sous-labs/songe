@@ -100,7 +100,48 @@ def not_admitted(store):
     from .store import LESSON_TYPES, lesson_signals
 
     allowed = {s["id"] for s in lesson_signals(store)}
-    return {s["id"] for s in signals(store, types=LESSON_TYPES) if s["id"] not in allowed}
+    return {s["id"] for s in signals(store, types=LESSON_TYPES) if s["id"] not in allowed} | stays_note(store)
+
+
+# A lesson whose teacher answers are mostly this short is about an answer's
+# length or form ("Just the code.", "No comments please."): it stays a note
+# and is not trained. Live (Qwen3.8-27B, 24 corrections): trained, its short
+# answers spread to other questions ("How do I add httpx?" got a bare code
+# block) and the adapter's answers lost content on 47 to 49 of 128 prompts
+# (the base against itself: 33). Kept as notes: 32 of 128, with the other
+# lessons held as before (58 of 96 at 6 passes; tq2 58).
+SHORT_ANSWER_WORDS = 40
+SHORT_ANSWERS_SEEN = 6  # teacher answers a lesson needs before its length decides
+
+
+def stays_note(store):
+    """Ids of the lesson signals that stay notes (SHORT_ANSWER_WORDS): the
+    median length of the teacher answers kept for a lesson, its note's
+    signals together (one wish said in several ways), is below the limit,
+    over at least SHORT_ANSWERS_SEEN answers. Scenes without a teacher's
+    answer (an agent's) do not count."""
+    with store.connect() as db:
+        rows = db.execute(
+            "SELECT json_extract(payload,'$.signal_id'), json_extract(payload,'$.teacher_answer.content')"
+            " FROM practice WHERE model_id=? AND kept=1",
+            (store.model_id,),
+        ).fetchall()
+    words = {}
+    for signal, text in rows:
+        if isinstance(text, str) and text.strip():
+            words.setdefault(signal, []).append(len(text.split()))
+    if not words:
+        return set()
+    from .. import quick
+
+    notes = [set(lesson.get("signals") or []) for lesson in quick.active(store)]
+    out = set()
+    for signal in words:
+        lesson = next((n for n in notes if signal in n), {signal})
+        lengths = sorted(n for s in lesson for n in words.get(s, []))
+        if len(lengths) >= SHORT_ANSWERS_SEEN and lengths[len(lengths) // 2] < SHORT_ANSWER_WORDS:
+            out |= lesson
+    return out
 
 
 def practice_revisions(store):
