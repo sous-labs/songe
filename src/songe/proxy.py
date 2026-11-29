@@ -314,6 +314,9 @@ def create_app(config=None, store=None, client=None, scheduler=None):
     from .models import registry
 
     registry.migrate(config, store)
+    from .setup import register_pending
+
+    register_pending(store)  # projects a client's first setup asked for
     from .models.names import catalog
 
     cached_version = store.version()

@@ -79,6 +79,9 @@ def parser():
         "--keep-default", action="store_true", help="Leave the agent's default model"
     )
     init.add_argument("--show-diff", action="store_true", help="Exact config diffs")
+    # A client's setup (POST /api/v2/setup): agent settings and the login
+    # service stay as they are; the client runs `songe serve` itself.
+    init.add_argument("--for-client", action="store_true", help=argparse.SUPPRESS)
     init.add_argument("--launchd-target", type=Path, help=argparse.SUPPRESS)
     commands.add_parser("doctor", help="Check this installation")
     commands.add_parser("tui", help="Terminal dashboard")
@@ -591,6 +594,15 @@ def initialize(args, root):
                 config.server_command = server.cmdline()
             if config.upstream == "llamacpp" and not config.server_command:
                 config.server_command = [shutil.which("llama-server") or "llama-server"]
+            if config.upstream == "vllm" and not config.server_command and getattr(args, "for_client", False):
+                # No server running: Songe's own vLLM serves the chosen weights
+                # and Songe's adapters (rank as trained).
+                from .setup import vllm_tool_flags
+
+                config.server_command = [
+                    shutil.which("vllm") or "vllm", "serve", str(ref.path),
+                    "--max-lora-rank", str(config.rank), *vllm_tool_flags(ref.path),
+                ]
             provision_endpoint(config)
     v2 = False
     if shutil.which("opencode"):
@@ -599,8 +611,10 @@ def initialize(args, root):
         )
         match = re.search(r"(\d+)\.", result.stdout)
         v2 = bool(match and int(match[1]) >= 2)
-    changes = agents.proposed(
-        config, default=default_choice(args), opencode_v2=v2, root=root
+    changes = (
+        []
+        if getattr(args, "for_client", False)
+        else agents.proposed(config, default=default_choice(args), opencode_v2=v2, root=root)
     )
     labels = {
         "lmstudio": "LM Studio",
@@ -745,7 +759,9 @@ def initialize(args, root):
     # idle gap, under the same memory, battery and traffic rules as training.
     finish_initialization(
         config, args, root, changes,
-        lambda: agents.proposed(config, default=default_choice(args), opencode_v2=v2, root=root),
+        None
+        if getattr(args, "for_client", False)
+        else lambda: agents.proposed(config, default=default_choice(args), opencode_v2=v2, root=root),
     )
 
 
@@ -815,7 +831,8 @@ def finish_initialization(config, args, root, changes, repropose=None):
 
     # A reinstall after `songe uninstall` (which pauses) learns again.
     Store(private_dir(root)).set("paused", False)
-    managed = service_manager(args)
+    client = getattr(args, "for_client", False)
+    managed = service_manager(args) and not client
     if managed:
         done = (
             "Service running · starts at login"
@@ -867,7 +884,8 @@ def finish_initialization(config, args, root, changes, repropose=None):
         "Connected " + ", ".join(names) if names else "Agent settings unchanged",
     ):
         agents.apply(changes, root)
-        agents.migrate(config, root)
+        if not client:
+            agents.migrate(config, root)
     result(f"Ready · http://127.0.0.1:{config.port}/v1")
     console().print()
     console().print(next_step(config))
@@ -1004,7 +1022,23 @@ def main(argv=None):
             initialize(args, root)
         elif command == "serve":
             if not config.model and not config.exposed_models:
-                raise ValueError("Uninitialized · songe init")
+                # Not set up: only service state and the setup request (a
+                # client's POST /api/v2/setup) until a client sets it up.
+                with (private_dir(root) / "serve.lock").open("a+") as probe:
+                    try:
+                        acquire_lock(probe)
+                    except BlockingIOError:
+                        print(f"{NAME} running · http://127.0.0.1:{config.port}")
+                        return 0
+                import uvicorn
+
+                from .setup import setup_app
+
+                uvicorn.run(
+                    setup_app(root), host="127.0.0.1", port=config.port,
+                    access_log=False, log_level="warning",
+                )
+                return 0
 
             with (root / "serve.lock").open("a+") as probe:
                 try:
