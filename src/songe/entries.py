@@ -191,3 +191,48 @@ def facts(learner, session=None):
         if entry.get("customType") == FACT_TYPE:
             out.append((entry["data"]["kind"], entry["data"]))
     return out
+
+
+def text_of(entry):
+    """A user message entry's text, or None."""
+    message = entry.get("message") if entry.get("type") == "message" else None
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return None
+
+
+def plain(text):
+    return " ".join(str(text or "").lower().split())
+
+
+def user_turns(learner):
+    """[(entry id, received, text)] of the user's own turns this learner
+    received, oldest first."""
+    with learner.connect() as db:
+        rows = db.execute(
+            "SELECT entry_id, received, payload FROM session_entries WHERE model_id=? AND type='message'"
+            " ORDER BY received, rowid",
+            (learner.model_id,),
+        ).fetchall()
+    out = []
+    for entry_id, received, payload in rows:
+        text = text_of(json.loads(payload))
+        if text and text.strip():
+            out.append((entry_id, received, text))
+    return out
+
+
+def sources(turns, said):
+    """The entries where the user said one of `said` (their words as read):
+    the same words, or a turn holding them. [(entry id, received, text)]."""
+    wanted = [plain(t) for t in said if len(plain(t)) >= 8]
+    return [
+        (entry_id, received, text)
+        for entry_id, received, text in turns
+        if any(w == plain(text) or w in plain(text) for w in wanted)
+    ]

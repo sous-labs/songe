@@ -228,7 +228,7 @@ async def test_dream_says_what_is_missing_and_the_asked_model_goes_first(
     # An armed request is a Dream under way.
     store.set("requested_sleep", True)
     reply = await scheduler.dream("first")
-    assert reply == {"started": False, "message": reply["message"]} and reply["message"].startswith(
+    assert reply == {"started": False, "already_running": True, "message": reply["message"]} and reply["message"].startswith(
         "A Deep Dream is already running · ")
     store.set("requested_model", None)
     store.set("requested_sleep", False)

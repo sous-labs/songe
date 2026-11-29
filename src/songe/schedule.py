@@ -1933,7 +1933,7 @@ class ModelScheduler(Scheduler):
                 # "not enough conversations" and the user thought it refused).
                 from .status import deep_step
 
-                return {"started": False, "message": "A Deep Dream is already running · "
+                return {"started": False, "already_running": True, "message": "A Deep Dream is already running · "
                         + deep_step(learner).removeprefix("Deep Dream · ")}
         if kind == "quick":
             unread = await self.quick_now(model)

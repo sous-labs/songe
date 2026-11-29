@@ -112,7 +112,62 @@ def learner_of(store, model, project):
     return learner_key(model, project)
 
 
-def learner_state(store, key, scheduler=None):
+def note_sources(learner, notes):
+    """Each note's evidence in the client's session entries: {note id:
+    (entry ids, newest received, the user's words)}. A note's signals carry
+    the user's words; the entries are matched on them."""
+    from . import entries
+    from .reading.store import signals
+
+    said = {s["id"]: s.get("text") or "" for s in signals(learner)}
+    turns = entries.user_turns(learner)
+    out = {}
+    for note in notes:
+        found = entries.sources(turns, [said.get(i, "") for i in note.get("signals") or []]) if turns else []
+        out[note.get("id")] = (
+            [e for e, _, _ in found],
+            max((r for _, r, _ in found), default=None),
+            found[0][2] if found else None,
+        )
+    return out
+
+
+def latest_cycle(config, store, key, scheduler):
+    """The learner's cycle under way, else its newest finished one, else None."""
+    from .cycle import cycles, upcoming
+    from .log import split_learner
+    from .models.registry import model_config
+
+    model = split_learner(key)[0]
+    learner = store.scoped(key)
+    activity = dream_activity(store, scheduler).get(key) if scheduler else None
+    learner_config = model_config(config, store, key)
+    if activity:
+        return upcoming(learner_config, learner, model, activity)
+    running = [n for n in learner.nights() if n["status"] in {"running", "interrupted", "waiting"}]
+    if running:
+        from .cycle import night_cycle
+
+        return night_cycle(learner_config, learner, running[-1], model)
+    found = cycles(learner_config, learner, model, 1)
+    return found[0] if found else None
+
+
+def press_cycle(store, key):
+    """The cycle a Deep Dream press is for: the learner's night under way, or
+    the next night's id."""
+    from .cycle import cycle_id
+
+    learner = store.scoped(key)
+    under_way = [n for n in learner.nights() if n["status"] in {"running", "interrupted", "ready", "waiting"}]
+    if under_way:
+        return cycle_id(under_way[-1]["id"])
+    with store.connect() as db:
+        last = db.execute("SELECT MAX(id) FROM nights").fetchone()[0] or 0
+    return cycle_id(last + 1)
+
+
+def learner_state(store, key, scheduler=None, config=None):
     """One project learner's state (GET /api/state?model=M&project=P): its
     served version, its notes, its Dreams. Nothing of another project's."""
     from datetime import datetime, timezone
@@ -132,6 +187,8 @@ def learner_state(store, key, scheduler=None):
         (v for v in versions if v["id"] == current and not (v["id"] == "base" or v["id"].startswith("base-"))),
         None,
     )
+    notes = quick.active(learner)
+    found = note_sources(learner, notes)
     return {
         "schema": 2,
         "status": {
@@ -151,10 +208,15 @@ def learner_state(store, key, scheduler=None):
         },
         "notes": [
             {"id": n.get("id"), "rule": n["text"], "scope": "project", "state": "active",
-             "source_kind": "user", "source_entries": [], "modified_at": None, "why": None}
-            for n in quick.active(learner)
+             "source_kind": "user", "source_entries": found[n.get("id")][0],
+             # Changed when written or reworded; the newest evidence when later.
+             "modified_at": when(max(t for t in (n.get("added_at"), found[n.get("id")][1]) if t)
+                                 if n.get("added_at") or found[n.get("id")][1] else None),
+             # Why it applies here: the user's own words, when an entry holds them.
+             "why": f"you said: {' '.join(found[n.get('id')][2].split())[:200]}" if found[n.get("id")][2] else None}
+            for n in notes
         ],
-        "cycle": None,
+        "cycle": latest_cycle(config, store, key, scheduler) if config is not None else None,
         "nights": [
             {"id": n["id"], "status": n["status"], "reason": (n.get("record") or {}).get("reason")}
             for n in learner.nights()
@@ -741,7 +803,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     await asyncio.to_thread(resolve, store, request.query_params.get("model")),
                     request.query_params["project"],
                 )
-                data = await asyncio.to_thread(learner_state, store, key, scheduler)
+                data = await asyncio.to_thread(learner_state, store, key, scheduler, config)
             except UnknownProject as exc:
                 return JSONResponse({"error": terse(exc), "code": exc.code}, exc.status)
             except ValueError as exc:
@@ -991,8 +1053,16 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     kind = payload.get("kind", "deep")
                     if kind not in {"quick", "deep"}:
                         raise ValueError("kind: quick | deep")
+                    result = await scheduler.dream(model, kind)
+                    already = bool(result.pop("already_running", False))
+                    # The cycle a press started or joined, for the client to follow.
+                    cycle = (
+                        await asyncio.to_thread(press_cycle, store, model)
+                        if kind == "deep" and (result.get("started") or already)
+                        else None
+                    )
                     return JSONResponse(
-                        {"ok": True, "kind": kind} | await scheduler.dream(model, kind)
+                        {"ok": True, "kind": kind} | result | {"cycle": cycle, "already_running": already}
                     )
                 elif action == "forget":
                     await asyncio.to_thread(store.set, "paused", True)
