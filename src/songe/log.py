@@ -187,6 +187,12 @@ CREATE TABLE IF NOT EXISTS practice (
 -- Sessions whose recordings were deleted for the size limit after they were
 -- learned from (recordings.keep_under); their signals and practice stay.
 CREATE TABLE IF NOT EXISTS pruned_sessions (session TEXT PRIMARY KEY, at REAL NOT NULL);
+-- A client's own session entries (POST /api/v2/session-entries, entries.py):
+-- one row per learner and entry id, kept as sent.
+CREATE TABLE IF NOT EXISTS session_entries (
+ model_id TEXT NOT NULL, entry_id TEXT NOT NULL, session TEXT NOT NULL,
+ parent_id TEXT, type TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
+ received REAL NOT NULL, PRIMARY KEY(model_id, entry_id));
 """
 
 

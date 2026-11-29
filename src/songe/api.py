@@ -727,7 +727,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     "requests_in_flight": sum(scheduler.in_flight.values())
                     if scheduler
                     else 0,
-                    "features": {"project_scope": True},
+                    "features": {"project_scope": True, "session_entries": True},
                     **release,
                 },
                 headers={"Cache-Control": "no-store"},
@@ -1115,6 +1115,38 @@ def api_routes(config, store, scheduler=None, *, release=None):
             return JSONResponse({"error": terse(exc)}, 409)
         return JSONResponse(settings(config, store))
 
+    async def session_entries(request):
+        """A client's new session entries for one project (entries.py)."""
+        from .entries import MAX_BYTES, EntryConflict, ingest
+        from .models.registry import resolve
+
+        if rejected := guard(request, True):
+            return rejected
+        if int(request.headers.get("content-length") or 0) > MAX_BYTES:
+            return JSONResponse({"error": "At most 4 MiB per request · split the batch",
+                                 "code": "batch_too_large"}, 413)
+        try:
+            payload = await json_object(request)
+            if payload.get("schema") != 2:
+                raise ValueError("schema: 2")
+            if not isinstance(payload.get("project"), str):
+                raise ValueError("project: required")
+            key = learner_of(
+                store,
+                await asyncio.to_thread(resolve, store, payload.get("model")),
+                payload["project"],
+            )
+            result = await asyncio.to_thread(
+                ingest, store.scoped(key), payload.get("session"), payload.get("entries")
+            )
+        except UnknownProject as exc:
+            return JSONResponse({"error": terse(exc), "code": exc.code}, exc.status)
+        except EntryConflict as exc:
+            return JSONResponse({"error": str(exc), "code": exc.code, "conflict_ids": exc.conflict_ids}, 409)
+        except (ValueError, TypeError) as exc:
+            return JSONResponse({"error": terse(exc)}, 400)
+        return JSONResponse(result)
+
     async def flow_read(request):
         if rejected := guard(request):
             return rejected
@@ -1232,6 +1264,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
         ]
         + [
             Route("/api/control", control, methods=["POST"]),
+            Route("/api/v2/session-entries", session_entries, methods=["POST"]),
             Route("/api/return", control, methods=["POST"]),
             Route("/api/settings", patch, methods=["PATCH"]),
         ]
