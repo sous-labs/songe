@@ -95,7 +95,7 @@ class LessonPins:
         if key in self.pins and not opening:
             self.pins.move_to_end(key)
             return self.pins[key]
-        text = quick.block(quick.active(learner))
+        text = quick.block(quick.served(learner))
         self.pins[key] = text
         if len(self.pins) > self.size:
             self.pins.popitem(last=False)

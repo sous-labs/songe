@@ -100,6 +100,45 @@ def active(store):
     return state(store)["lessons"]
 
 
+# A note that names something of one project (a path, a file, a command
+# flag, quoted code) is that project's, never shared.
+LITERAL = re.compile(
+    r"`|(?:^|\s)(?:\.{1,2}/|~/|/)\w|\b[\w-]+\.(?:py|js|ts|tsx|json|toml|ya?ml|md|lock|sh|go|rs|rb|java|txt)\b"
+    r"|(?:^|\s)--?[a-z]"
+)
+GENERAL_PROJECTS = 2
+
+
+def general_notes(learner):
+    """Notes every project on this learner's model gets: the same wish, a note
+    in at least two projects (each from the user's own standing correction
+    there), naming nothing of one project. Only the note is shared, never the
+    conversations or practice behind it. A project that removed the note does
+    not get it back. [] for a learner without a project."""
+    if not getattr(learner, "project", "") or not learner.model_key:
+        return []
+    projects = (learner.get("projects") or {}).get(learner.model_key, [])
+    notes = {
+        p: [n for n in active(learner.scoped(learner.model_key, p)) if not LITERAL.search(n["text"])]
+        for p in projects
+    }
+    out = []
+    for project in projects:
+        for note in notes[project]:
+            said = sorted(p for p, others in notes.items() if any(similar(note["text"], o["text"]) for o in others))
+            if len(said) >= GENERAL_PROJECTS and not any(similar(note["text"], g["text"]) for g in out):
+                out.append({"text": note["text"], "general": True, "projects": said})
+    removed = state(learner)["removed"]
+    return [g for g in out if not any(similar(g["text"], r) for r in removed)]
+
+
+def served(learner):
+    """The notes this learner's requests get: its own, then the general ones
+    it does not already have."""
+    own = active(learner)
+    return own + [g for g in general_notes(learner) if not any(similar(g["text"], n["text"]) for n in own)]
+
+
 def suitable(signal):
     """A lesson for the prompt: one of the user's read as applying to any
     task ("always": standing preferences), a rule the user stated in their own

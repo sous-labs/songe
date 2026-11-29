@@ -153,6 +153,13 @@ def learner_state(store, key, scheduler=None):
             {"id": n.get("id"), "rule": n["text"], "scope": "project", "state": "active",
              "source_kind": "user", "source_entries": [], "modified_at": None, "why": None}
             for n in quick.active(learner)
+        ]
+        # Shared because two or more projects asked for it (quick.general_notes).
+        + [
+            {"id": None, "rule": n["text"], "scope": "general", "state": "active",
+             "projects": len(n["projects"]), "source_kind": "user", "source_entries": [],
+             "modified_at": None, "why": None}
+            for n in quick.served(learner) if n.get("general")
         ],
         "cycle": None,
         "nights": [
