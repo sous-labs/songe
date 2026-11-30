@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import httpx
 
 from songe import cloud
-from songe.practice import pool, sfd
+from songe.practice import pool, sfd, walk
 from songe.practice import store as practice
 from tests.test_practice import corrected_twice
 from tests.test_practice_multistep import Acting
@@ -52,6 +52,9 @@ def test_a_kept_scene_gets_the_rewritten_reference_in_its_teachers_note(store, m
     assert call["purpose"] == "sfd"
     last = call["messages"][-1]["content"]
     assert "The user expects this in all their work:" in last and "- shell:" in last
+    # The kind of action due is named, so an agent model does not look around first.
+    intended = row["scene"]["right_steps"][-1]
+    assert sfd.DUE.format(step=walk.due(intended)) in last and walk.due(intended)
     assert all(m["role"] in ("system", "user", "assistant") for m in call["messages"])
     # The local model rewrites the cloud answer (rewrite-only off vLLM), and
     # the teacher's note carries that rewrite.
@@ -149,10 +152,50 @@ def test_a_hand_off_that_is_never_sure_rewrites_the_cloud_answer(store, monkeypa
     writer.server, writer.url, writer.model = "vllm", "http://x/v1", "m"
     writer.client = httpx.AsyncClient(transport=httpx.MockTransport(server))
     (row,) = written(store, writer)
-    assert row["sfd"] == row["sfd"] | {"version": "handoff", "kept_share": 0.0}
+    assert row["sfd"] == row["sfd"] | {"version": "handoff", "kept_share": 1.0}  # all of it kept
     assert ("/v1/completions", sfd.CONTINUE_TOKENS) not in paths  # nothing written on
     drafts = [m for m, _ in writer.replied if "A draft of your next response" in str(m[-1].get("content"))]
     assert "shell({\"command\": \"git commit -am 'fix: round VAT'\"})" in drafts[0][-1]["content"]
+
+
+def test_a_hand_off_sure_from_the_first_token_uses_the_cloud_answer_as_the_draft(store, monkeypatch):
+    """Sure from the start, the local model would write the whole draft and
+    nothing of the cloud answer would be kept: the cloud answer is the draft,
+    as on servers without the hand-off."""
+    cloud_on(monkeypatch)
+    head, answer, end = [1, 2, 3], list(range(100, 140)), 99
+    paths = []
+
+    def server(request):
+        body = json.loads(request.content)
+        paths.append((request.url.path, body.get("max_tokens")))
+        if request.url.path == "/tokenize":
+            return httpx.Response(200, json={"tokens": head if body["add_generation_prompt"] else head + answer + [end]})
+        if request.url.path == "/detokenize":
+            return httpx.Response(200, json={"prompt": "<|im_end|>" if body["tokens"] == [end] else "x"})
+        dists = [None] * len(head) + [{str(t): {"logprob": -0.01}} for t in answer]
+        return httpx.Response(200, json={"choices": [{"text": "", "prompt_logprobs": dists}]})
+
+    writer = Acting()
+    writer.server, writer.url, writer.model = "vllm", "http://x/v1", "m"
+    writer.client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    (row,) = written(store, writer)
+    assert row["sfd"]["version"] == "rewrite" and "kept_share" not in row["sfd"]
+    assert ("/v1/completions", sfd.CONTINUE_TOKENS) not in paths  # the local model did not write alone
+    drafts = [m for m, _ in writer.replied if "A draft of your next response" in str(m[-1].get("content"))]
+    assert "git commit -am 'fix: round VAT'" in drafts[0][-1]["content"]
+
+
+def test_the_due_step_is_named_at_the_grain_the_step_check_uses():
+    def step(tool, **args):
+        return {"tool": tool, "args": args}
+    assert walk.due(step("bash", command="cd app && git commit -m 'fix: x'")) == "the `git commit` command"
+    assert walk.due(step("shell", command="pytest -q")) == "the `pytest` command"
+    assert walk.due(step("write", path="src/config.py")) == "writing config.py"
+    assert walk.due(step("")) == "a reply to the user, with no tool call"
+    assert walk.due(step("execute", code="print(1)")) == "running code"
+    assert walk.due(step("web_search")) == "a call to the web_search tool"
+    assert walk.due(step("bash", command="")) == ""  # too little to name: no hint
 
 
 def test_a_continuation_s_tool_call_markup_is_read_back_as_a_call():

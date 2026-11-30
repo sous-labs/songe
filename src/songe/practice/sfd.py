@@ -8,7 +8,11 @@ in the local model's own words:
 
 1. The cloud model answers the scene at that step (the scene as plain turns,
    the lesson as the user's standing expectation, the agent's tools listed
-   as text; its next action back as JSON). gpt-6.x models refuse function
+   as text, the kind of action due named (walk.due: "the `git commit`
+   command"); its next action back as JSON). Without the name, an agent
+   model often looked around first (git status, ls) and the reference was
+   dropped as not at the step (live e2e, 2026-11-30: 2 to 3 of 4 scenes
+   for Codex, OpenRouter, OpenAI). gpt-6.x models refuse function
    tools with reasoning on chat completions, so no tools are sent as tools.
 2. Full version (a vLLM server, which scores given text): the local model's
    per-token probabilities on that answer, as the local model would write
@@ -16,7 +20,10 @@ in the local model's own words:
    moving average of NLL or of top-20 entropy under 0.5, staying so for 8
    tokens). The local model writes on from there, its tool calls read back
    from its template's markup; when it is never confident the cloud answer
-   is the draft as it is (kept_share 0).
+   is the draft as it is (kept_share 1). When it is confident from the first
+   token nothing of the cloud answer would be kept (the local model writing
+   alone), so the cloud answer is the draft as on other servers (version
+   "rewrite").
 3. Both versions: the local model answers the scene again with that draft
    (the hybrid, or the cloud answer as text on other servers) in view, in
    its own words: the rewrite.
@@ -49,10 +56,14 @@ logger = logging.getLogger(__name__)
 ASK = (
     "You are acting as the coding agent above. The user expects this in all their work:\n{lesson}\n\n"
     "Give the agent's next action in this situation, the way the user expects: what the agent says and/or "
-    "the tool call it makes next. Only the next action.\n\n"
+    "the tool call it makes next. Only the next action.{due}\n\n"
     "The agent's tools (name: JSON schema of the arguments):\n{tools}\n\n"
     'Reply as JSON only: {{"say": "what the agent says (may be empty)", "tool": "tool name, or null", '
     '"arguments": {{...}}}}'
+)
+DUE = (
+    "\n\nThe action due now is {step}: give that action itself, done the way the user expects, "
+    "not a step to look around or check first."
 )
 REWRITE = (
     "A draft of your next response:\n<draft>\n{draft}\n</draft>\n"
@@ -161,11 +172,12 @@ def drafted(text, tools):
     return readable(say, calls)
 
 
-def cloud_answer(store, context, tools, lesson):
-    """The cloud model's next action at the scene's step: {"say", "tool_calls"}."""
+def cloud_answer(store, context, tools, lesson, step=""):
+    """The cloud model's next action at the scene's step: {"say", "tool_calls"}.
+    step: the kind of action due (walk.due), named in the question when known."""
     listed = "\n".join(f"- {t['function']['name']}: {json.dumps(t['function'].get('parameters') or {})}"
                        for t in tools if t.get("function")) or "(none)"
-    reply = cloud.complete(store, with_user(as_text(context), ASK.format(lesson=lesson, tools=listed)),
+    reply = cloud.complete(store, with_user(as_text(context), ASK.format(lesson=lesson, tools=listed, due=DUE.format(step=step) if step else "")),
                            purpose="sfd", max_tokens=CLOUD_TOKENS)
     act = parsed(reply.text)
     calls = ([{"type": "function", "function": {"name": act["tool"], "arguments": json.dumps(act.get("arguments") or {})}}]
@@ -190,7 +202,9 @@ def handoff(nll, entropy):
 async def hybrid(reader, messages, tools, answer):
     """(the hybrid draft, the share of the cloud answer kept): the cloud
     answer's tokens as the local model would write them, scored by it, cut at
-    the hand-off and written on by it. vLLM only (/tokenize, prompt_logprobs)."""
+    the hand-off and written on by it. vLLM only (/tokenize, prompt_logprobs).
+    None when there is nothing to hand off, or when the local model is
+    confident from the first token (none of the cloud answer would be kept)."""
     base = reader.url.removesuffix("/v1")
     post = reader.client.post
 
@@ -233,7 +247,9 @@ async def hybrid(reader, messages, tools, answer):
         return None
     k = handoff(nll, entropy)
     if k == len(ids):  # never confident: the cloud answer is the draft, nothing written on
-        return readable(answer["say"], answer["tool_calls"]), 0.0
+        return readable(answer["say"], answer["tool_calls"]), 1.0
+    if k == 0:  # confident from the start: nothing of the cloud answer would be kept
+        return None
     r = await post(f"{reader.url}/completions", json={"model": reader.model, "prompt": head + ids[:k],
                                                        "max_tokens": CONTINUE_TOKENS, "temperature": 0.7})
     r.raise_for_status()
@@ -247,14 +263,15 @@ async def attach(store, reader, row, lesson, state):
     whether the scene got one."""
     from ..sleep.prompts import practice_messages
     from .frame import at_step
-    from .walk import is_the_step
+    from .walk import due, is_the_step
 
     if not state.get("on"):
         return False
     context = at_step(row)
     tools = row.get("tools") or []
+    intended = ((row.get("scene") or {}).get("right_steps") or [{}])[-1]
     try:
-        answer = await asyncio.to_thread(cloud_answer, store, context, tools, lesson)
+        answer = await asyncio.to_thread(cloud_answer, store, context, tools, lesson, due(intended))
     except cloud.Unavailable as exc:
         logger.info("sfd_off %s", exc.reason)
         state["on"] = False
@@ -283,7 +300,6 @@ async def attach(store, reader, row, lesson, state):
     if not text:
         return False
     row["sfd"] = {"version": version, "text": text} | ({"kept_share": round(share, 3)} if share is not None else {})
-    intended = ((row.get("scene") or {}).get("right_steps") or [{}])[-1]
     if not is_the_step(again, intended):
         # A reference that looks around instead (a git status where the
         # lesson is about the commit) pulls the teacher away from the step

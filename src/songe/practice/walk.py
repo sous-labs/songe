@@ -93,6 +93,26 @@ def is_write(name):
     return str(name or "").lower() in (*WRITES, "edit")
 
 
+def due(intended):
+    """The kind of action a scene's last right step is, as a phrase for a
+    question ("the `git commit` command", "writing config.py", "a reply to
+    the user, with no tool call"), at the grain is_the_step checks; "" when
+    the step says too little to name."""
+    tool = str(intended.get("tool") or "").strip()
+    given = intended.get("args") or {}
+    if tool.lower() in ("", "none", "null"):
+        return "a reply to the user, with no tool call"
+    if tool.lower() == "execute":
+        return "running code"
+    if is_shell(tool):
+        want = lead(first(given, "command", "code"))
+        return f"the `{want}` command" if want else ""
+    if is_write(tool):
+        want = first(given, "path").rsplit("/", 1)[-1]
+        return f"writing {want}" if want else ""
+    return f"a call to the {tool} tool"
+
+
 def is_the_step(answer, intended):
     """Whether an answer is the scene's last right step: the same kind of
     call (a shell command of the same family, a write of the same file, the
