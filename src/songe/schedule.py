@@ -2534,7 +2534,16 @@ class ModelScheduler(Scheduler):
         global_binding = self.installation_config.upstream in {"llamacpp", "mlx"}
         on_request = self.installation_config.upstream in {"lmstudio", "ollama"}
         parked_ids = {p["identifier"] for p in parked}
-        target = self.serving_model or self.installation_store.get("primary_model")
+        from .models.registry import configured
+
+        # At start nothing is served yet: the model config.toml names, not
+        # the primary learner (live: config.toml edited from Qwen3-4B to
+        # Qwen3-1.7B, and the owned server started the 4B again).
+        target = (
+            self.serving_model
+            or configured(self.installation_config, self.installation_store)
+            or self.installation_store.get("primary_model")
+        )
         for model in entries(self.installation_store):
             scoped = self.installation_store.scoped(model["id"])
             version = scoped.version()
