@@ -128,7 +128,7 @@ async def collect(store, upstream, in_flight):
     from .cleanup import collect_work
 
     config = (
-        Config.for_model(store.root, store.model_key)
+        Config.for_model(store.root, store.learner)
         if store.model_key
         else Config.load(store.root)
     )

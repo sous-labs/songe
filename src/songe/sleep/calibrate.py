@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..config import Config, data_dir
-from ..log import Store
+from ..log import Store, config_learner
 from ..storage import write_json
 
 
@@ -105,7 +105,7 @@ def calibrate(config, root, lengths=(256, 512, 1024, 2048)):
 
     configure(root)
     config.save(root)
-    store = Store(root).scoped(config.model_key) if config.model_key else Store(root)
+    store = Store(root).scoped(config_learner(config)) if config.model_key else Store(root)
     from .sizing import PressureHistory
 
     history = PressureHistory(store.get("memory_pressure_history", {}))
@@ -130,7 +130,7 @@ def calibrate(config, root, lengths=(256, 512, 1024, 2048)):
                 "--lengths",
                 ",".join(map(str, lengths)),
                 "--child",
-                *(["--model-key", config.model_key] if config.model_key else []),
+                *(["--model-key", config_learner(config)] if config.model_key else []),
             ],
             platform=TrainingPlatform(current(), config),
             on_sample=observe,
@@ -157,7 +157,7 @@ def calibrate(config, root, lengths=(256, 512, 1024, 2048)):
     if store.get("disk_wait"):
         return []
     calibrated = (
-        Config.for_model(root, config.model_key)
+        Config.for_model(root, config_learner(config))
         if config.model_key
         else Config.load(root)
     )
@@ -340,7 +340,7 @@ def record_buffer_ceiling(store, stderr):
     if not match or not size or not state.get("target_sequence"):
         return False
     config = (
-        Config.for_model(store.root, store.model_key)
+        Config.for_model(store.root, store.learner)
         if store.model_key
         else Config.load(store.root)
     )
@@ -393,7 +393,7 @@ def record_capacity_stop(store, saved):
     if not size or not state.get("target_sequence"):
         return
     config = (
-        Config.for_model(store.root, store.model_key)
+        Config.for_model(store.root, store.learner)
         if store.model_key
         else Config.load(store.root)
     )
@@ -451,7 +451,7 @@ def _calibrate(config, root, lengths):
         from ..platform import current
 
         store = (
-            Store(root).scoped(config.model_key) if config.model_key else Store(root)
+            Store(root).scoped(config_learner(config)) if config.model_key else Store(root)
         )
         collect_calibration(root, store, leased=True)
         collect_scratch(store)
@@ -459,7 +459,7 @@ def _calibrate(config, root, lengths):
         if config.model_key:
             from ..models.registry import prepare
 
-            prepare(config, Store(root).scoped(config.model_key), current())
+            prepare(config, Store(root).scoped(config_learner(config)), current())
         return _measure(config, root, lengths)
 
 
@@ -510,7 +510,7 @@ def _measure(config, root, lengths):
     from .sizing import PressureHistory
 
     policy = replace(config)
-    store = Store(root).scoped(config.model_key) if config.model_key else Store(root)
+    store = Store(root).scoped(config_learner(config)) if config.model_key else Store(root)
     from .prompts import serve_as, served_switches
 
     serve_as(served_switches(store))  # sizes are measured on the prompts trained on

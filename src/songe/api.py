@@ -70,15 +70,96 @@ def rows(store, table, order):
         ]
 
 
-def model_scope(store, model):
+def model_scope(store, model, project=None):
     """The UI names models by their served id (songe/...); work is stored
-    under the registry key (publisher/...). Both resolve to the same scope."""
+    under the registry key (publisher/...). Both resolve to the same scope.
+    A project (or a learner key naming one) selects that project's learner."""
     if not model:
         return store
+    from .log import split_learner
     from .models.registry import find
 
+    model, named = split_learner(model)
     row = find(store, model)
-    return store.scoped(row["id"] if row else model)
+    return store.scoped(row["id"] if row else model, project or named)
+
+
+class UnknownVersion(ValueError):
+    code = "unknown_version"
+
+
+class UnknownProject(LookupError):
+    code, status = "unknown_project", 409
+
+
+class ScopeMismatch(UnknownProject):
+    code, status = "scope_mismatch", 404
+
+
+def learner_of(store, model, project):
+    """The learner key for a resolved model and a request's project field;
+    None keeps the model's own learner. A project must have been registered
+    on that model (a request with X-Songe-Project, or setup)."""
+    if project is None:
+        return model
+    from .log import learner_key, split_learner
+    from .models.registry import valid_project
+
+    valid_project(project)
+    model = split_learner(model)[0]
+    if not model or project not in (store.get("projects") or {}).get(model, []):
+        raise UnknownProject(f"Unknown project {project} for model {model}")
+    return learner_key(model, project)
+
+
+def learner_state(store, key, scheduler=None):
+    """One project learner's state (GET /api/state?model=M&project=P): its
+    served version, its notes, its Dreams. Nothing of another project's."""
+    from datetime import datetime, timezone
+
+    from . import quick
+    from .log import split_learner
+    from .models.registry import auto_dream, find
+
+    def when(t):
+        return datetime.fromtimestamp(t, timezone.utc).isoformat() if t else None
+
+    model, project = split_learner(key)
+    learner = store.scoped(key)
+    current = learner.get("current")
+    versions = learner.versions()
+    adapter = next(
+        (v for v in versions if v["id"] == current and not (v["id"] == "base" or v["id"].startswith("base-"))),
+        None,
+    )
+    return {
+        "schema": 2,
+        "status": {
+            "paused": bool(store.get("paused")),
+            "requests_in_flight": sum(scheduler.in_flight.values()) if scheduler else 0,
+        },
+        "learner": {
+            "model": model,
+            "project": project,
+            "auto_dream": auto_dream(store, find(store, model) | {"id": key}),
+            "adapter": {"version": adapter["id"], "adopted_at": when(adapter["created"])} if adapter else None,
+            "versions": [
+                {"id": v["id"], "created_at": when(v["created"]), "retained": True,
+                 "current": v["id"] == current}
+                for v in versions
+            ],
+        },
+        "notes": [
+            {"id": n.get("id"), "rule": n["text"], "scope": "project", "state": "active",
+             "source_kind": "user", "source_entries": [], "modified_at": None, "why": None}
+            for n in quick.active(learner)
+        ],
+        "cycle": None,
+        "nights": [
+            {"id": n["id"], "status": n["status"], "reason": (n.get("record") or {}).get("reason")}
+            for n in learner.nights()
+        ],
+    }
 
 
 def recordings_note(config, store):
@@ -579,7 +660,7 @@ def return_target(store, payload):
             )
         target = store.version(store.get("previous"))
     if not target:
-        raise ValueError("Version not retained")
+        raise UnknownVersion("Version not retained")
     if target["id"] == store.get("current"):
         raise RuntimeError("Version already current")
     return target
@@ -649,10 +730,26 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     "requests_in_flight": sum(scheduler.in_flight.values())
                     if scheduler
                     else 0,
+                    "features": {"project_scope": True},
                     **release,
                 },
                 headers={"Cache-Control": "no-store"},
             )
+        if request.url.path == "/api/state" and "project" in request.query_params:
+            from .models.registry import resolve
+
+            try:
+                key = learner_of(
+                    store,
+                    await asyncio.to_thread(resolve, store, request.query_params.get("model")),
+                    request.query_params["project"],
+                )
+                data = await asyncio.to_thread(learner_state, store, key, scheduler)
+            except UnknownProject as exc:
+                return JSONResponse({"error": terse(exc), "code": exc.code}, exc.status)
+            except ValueError as exc:
+                return JSONResponse({"error": terse(exc)}, 400)
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
         # ?view=cycle: only what the learning page shows (status, cycle, models).
         lean = request.query_params.get("view") == "cycle"
         try:
@@ -772,7 +869,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     from .cycle import mark_seen
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     if not isinstance(payload.get("id"), str):
                         raise ValueError("id: the Dream's id")
                     if payload["id"] == "stopped":  # the "Deep Dream stopped" note, closed
@@ -789,7 +886,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                         return JSONResponse({"error": "Scheduler unavailable"}, 503)
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     discarded = await scheduler.cancel(model)
                     if discarded or getattr(scheduler, "cancel_requested", False):
                         # Cancelling ends it all: a pause that held this Dream
@@ -813,7 +910,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     from . import quick
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     await asyncio.to_thread(
                         quick.remove, model_scope(store, model), payload.get("id")
                     )
@@ -861,7 +958,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     from . import quick
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     gone = await asyncio.to_thread(
                         quick.undo, model_scope(store, model), payload.get("id")
                     )
@@ -908,7 +1005,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     await asyncio.to_thread(
                         materialize, Config.load(store.root), store, payload.get("model")
                     )
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     await asyncio.to_thread(set_auto_dream, store, model, on)
                     return JSONResponse(
                         {"ok": True, "auto_dream": on, "message": auto_dream_message(config, on)}
@@ -934,7 +1031,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                         return JSONResponse({"error": "Scheduler unavailable"}, 503)
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     kind = payload.get("kind", "deep")
                     if kind not in {"quick", "deep"}:
                         raise ValueError("kind: quick | deep")
@@ -951,12 +1048,26 @@ def api_routes(config, store, scheduler=None, *, release=None):
                         return JSONResponse({"error": "Scheduler unavailable"}, 503)
                     from .models.registry import resolve
 
-                    model = resolve(store, payload.get("model"))
+                    model = learner_of(store, resolve(store, payload.get("model")), payload.get("project"))
                     selected = store.scoped(model) if model else store
                     target = return_target(selected, payload)
+                    before = selected.get("current")
                     await scheduler.return_to(
                         target["night"], **({"model": model} if model else {})
                     )
+                    if payload.get("project") is not None:
+                        # A project's undo also stops its Dreams starting on
+                        # their own until the user turns them on again.
+                        from .models.registry import set_auto_dream
+
+                        await asyncio.to_thread(set_auto_dream, store, model, False)
+                        return JSONResponse(
+                            {"ok": True, "from": before, "to": target["id"], "auto_dream": False}
+                        )
+        except UnknownProject as exc:
+            return JSONResponse({"error": terse(exc), "code": exc.code}, exc.status)
+        except UnknownVersion as exc:
+            return JSONResponse({"error": terse(exc), "code": exc.code}, 404)
         except (ValueError, TypeError, KeyError) as exc:
             return JSONResponse({"error": terse(exc)}, 400)
         except (RuntimeError, OSError, sqlite3.Error, httpx.HTTPError) as exc:
@@ -1094,7 +1205,12 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     return record
             return None
 
+        project = request.query_params.get("project")
+
         def load():
+            from .log import split_learner
+            from .models.registry import resolve
+
             wanted = request.path_params.get("id")
             if wanted is not None:
                 night = night_of(wanted)
@@ -1103,18 +1219,28 @@ def api_routes(config, store, scheduler=None, *, release=None):
                         "SELECT model_id FROM nights WHERE id=?", (night,)
                     ).fetchone()
                 if row is None:
-                    return reading_cycle(wanted)
-                model = row[0] or store.get("primary_model")
-                scoped = model_scope(store, model)
-                return full_cycle(model_config(config, store, model), scoped, model, wanted)
+                    return None if project is not None else reading_cycle(wanted)
+                key = row[0] or store.get("primary_model")
+                if project is not None and split_learner(key)[1] != project:
+                    raise ScopeMismatch("No such cycle in this project")
+                model = split_learner(key)[0]
+                scoped = model_scope(store, key)
+                return full_cycle(model_config(config, store, key), scoped, model, wanted)
             model = request.query_params.get("model") or store.get("primary_model")
             limit = max(1, min(int(request.query_params.get("limit", 20)), 200))
+            key = (
+                learner_of(store, resolve(store, model), project)
+                if project is not None
+                else model
+            )
             return cycles(
-                model_config(config, store, model), model_scope(store, model), model, limit
+                model_config(config, store, key), model_scope(store, key), model, limit
             )
 
         try:
             found = await asyncio.to_thread(load)
+        except UnknownProject as exc:
+            return JSONResponse({"error": terse(exc), "code": exc.code}, exc.status)
         except ValueError:
             return JSONResponse({"error": "limit must be a number"}, 400)
         if found is None:

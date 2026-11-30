@@ -21,7 +21,7 @@ from ..config import (
     training_setting_sources,
     training_settings_snapshot,
 )
-from ..log import Store
+from ..log import Store, config_learner
 from ..platform import Rooted, current, power_status
 from ..platform.locking import acquire
 from ..schedule import (
@@ -1654,7 +1654,7 @@ def isolated(config, store, *, dry_run=False, slice_seconds=None):
         "--child",
     ]
     if config.model_key:
-        argv += ["--model-key", config.model_key]
+        argv += ["--model-key", config_learner(config)]
     if dry_run:
         argv += ["--dry-run"]
     if slice_seconds is not None:

@@ -19,6 +19,9 @@ def data_dir(root=None) -> Path:
 class Config:
     exposed_models: list[str] = field(default_factory=list)
     model_key: str = ""
+    # The project this config's learner learns for (X-Songe-Project); never
+    # saved: it comes with the learner key (log.learner_key).
+    project: str = ""
     model: str = ""
     public_model: str = f"{NAME}/local"
     base_identifier: str = ""
@@ -370,7 +373,7 @@ class Config:
                     [
                         f"{k} = {value(v)}"
                         for k, v in asdict(self).items()
-                        if not isinstance(v, dict)
+                        if not isinstance(v, dict) and k != "project"
                     ]
                     + [
                         line

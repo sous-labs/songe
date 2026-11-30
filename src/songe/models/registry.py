@@ -5,10 +5,12 @@ conversion/calibration, never by an architecture or parameter-count heuristic.
 """
 
 import json
+import re
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from ..log import learner_key, split_learner
 from ..steps import digest
 from .names import public_name
 
@@ -56,6 +58,65 @@ def entries(store):
         return [decode(r) for r in db.execute("SELECT * FROM models ORDER BY rowid")]
 
 
+def learners(store):
+    """Every learner: each model's row, then one row per project learning on
+    it (id: the learner key; "model": the physical model's id)."""
+    rows = entries(store)
+    projects = store.get("projects") or {}
+    out = []
+    for row in rows:
+        out.append(row)
+        out += [
+            row | {"id": learner_key(row["id"], p), "model": row["id"], "project": p}
+            for p in projects.get(row["id"], [])
+        ]
+    return out
+
+
+PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def valid_project(project):
+    if not isinstance(project, str) or not PROJECT_ID.fullmatch(project):
+        raise ValueError("project: 1 to 64 letters, digits, '.', '_' or '-'")
+    return project
+
+
+def add_project(store, model, project):
+    """Register a project learner on a registered model (idempotent). It
+    starts from the model's original weights, served by the same engine:
+    its base version names the same weights, never a second copy."""
+    valid_project(project)
+    row = find(store, model)
+    if row is None:
+        raise ValueError(f"Unknown model: {model}")
+    model = row["id"]
+    projects = store.get("projects") or {}
+    if project in projects.get(model, []):
+        return learner_key(model, project)
+    base = next(
+        (
+            v
+            for v in store.scoped(model).versions()
+            if v["id"] == "base" or v["id"].startswith("base-")
+        ),
+        None,
+    )
+    scoped = store.scoped(model, project)
+    if base and not scoped.version():
+        base_id = f"base-{digest(learner_key(model, project))[:16]}"
+        scoped.add_version(
+            {k: base[k] for k in ("identifier", "artifact", "adapter", "kind", "base")}
+            | {"id": base_id, "created": time.time(), "night": 0}
+        )
+        scoped.swap(base_id, None)
+    # Re-read: another request may have added a project meanwhile.
+    projects = store.get("projects") or {}
+    if project not in projects.get(model, []):
+        store.set("projects", projects | {model: [*projects.get(model, []), project]})
+    return learner_key(model, project)
+
+
 def find(store, model):
     with store.connect() as db:
         row = db.execute("SELECT * FROM models WHERE id=?", (model,)).fetchone()
@@ -81,13 +142,14 @@ def model_config(config, store, model):
 
 def model_config_with_keys(config, store, model):
     """Resolve the model config and report which saved keys were used or ignored."""
+    model, project = split_learner(model)
     row = find(store, model)
     if row is None:
         raise ValueError(f"Unknown model: {model}")
     saved = row["config"]
     overrides = {key: value for key, value in saved.items() if key in MODEL_FIELDS}
     return (
-        replace(config, **overrides, model_key=row["id"]),
+        replace(config, **overrides, model_key=row["id"], project=project),
         frozenset(overrides),
         saved.keys() - MODEL_FIELDS,
     )
@@ -105,6 +167,7 @@ def save_config(config, store):
 def support(store, model, status, reason=""):
     if status not in {"pending", "trainable", "unsupported"}:
         raise ValueError("Invalid trainability status")
+    model = split_learner(model)[0]  # whether it trains is the physical model's
     with store.connect() as db:
         row = db.execute("SELECT support FROM models WHERE id=?", (model,)).fetchone()
         db.execute(
@@ -201,12 +264,13 @@ def set_auto_dream(store, model, on):
     """Turn auto-dream on or off. Turning it on makes a library model learn
     from new conversations (what it learns from is Songe's decision: new
     practice, with older practice replayed for retention)."""
+    model, project = split_learner(model)
     row = find(store, model)
     if not row:
         raise ValueError(f"Unknown model: {model}")
     if on and row["learning_level"] == "off":
         set_learning(store, row["id"], "new")
-    store.scoped(row["id"]).set("auto_dream", bool(on))
+    store.scoped(row["id"], project).set("auto_dream", bool(on))
     mark_chosen(store, row["id"])
     return find(store, row["id"])
 
@@ -401,12 +465,15 @@ def discover(config, upstream=None):
 
 
 def resolve(store, model=None):
+    """The registry id of a model, or of a learner key the learner key with
+    the model's registry id."""
     models = entries(store)
     if model:
+        model, project = split_learner(model)
         row = find(store, model)
         if not row:
             raise ValueError(f"Unknown model: {model}")
-        return row["id"]
+        return learner_key(row["id"], project)
     if len(models) == 1:
         return models[0]["id"]
     if models:
@@ -420,9 +487,10 @@ def pending_work(config, scoped):
     return pending(config, scoped)
 
 
-def summaries(config, store):
+def summaries(config, store, every_learner=False):
+    """One summary per model; every_learner: per learner (projects too)."""
     result = []
-    for row in entries(store):
+    for row in learners(store) if every_learner else entries(store):
         scoped = store.scoped(row["id"])
         nights = scoped.nights()
         latest = next(

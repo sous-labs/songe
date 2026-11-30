@@ -37,6 +37,8 @@ HOP = {
     b"upgrade",
 }
 CAPTURE_LIMIT = 16 * 1024 * 1024
+# Headers for Songe alone, never passed to the model server.
+SONGE_ONLY = {b"x-songe-project"}
 
 
 def headers(raw, changed=False):
@@ -47,7 +49,7 @@ def headers(raw, changed=False):
     return [
         (k, v)
         for k, v in raw
-        if k.lower() not in HOP | nominated
+        if k.lower() not in HOP | nominated | SONGE_ONLY
         and not (changed and k.lower() in {b"content-length", b"content-encoding"})
     ]
 
@@ -74,12 +76,12 @@ class LessonPins:
         from .steps import digest
 
         if session_id:
-            return digest([learner.model_key, session_id])
+            return digest([learner.model_key, getattr(learner, "project", ""), session_id])
 
         def first(role):
             return next((m.get("content") for m in messages if m.get("role") == role), None)
 
-        return digest([learner.model_key, first("system"), first("user")])
+        return digest([learner.model_key, getattr(learner, "project", ""), first("system"), first("user")])
 
     def block_for(self, learner, messages, session_id=None):
         from . import quick
@@ -464,6 +466,18 @@ def create_app(config=None, store=None, client=None, scheduler=None):
         changed = False
         rename = None
         learner = None
+        # X-Songe-Project: the request's project learns, and is served, apart
+        # from every other project on the same model (one engine, one base).
+        project = request.headers.get("x-songe-project") or None
+        if project is not None:
+            try:
+                registry.valid_project(project)
+            except ValueError as exc:
+                return JSONResponse(
+                    {"error": {"message": str(exc), "type": "invalid_request_error",
+                               "code": "unknown_project"}},
+                    400,
+                )
         try:
             cached_version = store.version()
         except Exception:
@@ -510,7 +524,9 @@ def create_app(config=None, store=None, client=None, scheduler=None):
                         registry.observe, config, store, model, refs
                     )
                     model = row["id"]
-                    selected = store.scoped(model)
+                    if project:
+                        await asyncio.to_thread(registry.add_project, store, model, project)
+                    selected = store.scoped(model, project)
                     learner = selected
                     selected_config = registry.model_config(config, store, model)
                     version = selected.version() if row["enabled"] else None
@@ -690,6 +706,7 @@ def create_app(config=None, store=None, client=None, scheduler=None):
                         complete and not overflow,
                         binding,
                         started,
+                        project if learner is not None else None,
                         capture_bytes=len(body) + len(captured),
                     )
 

@@ -24,7 +24,7 @@ def pending(store, limit=None):
         level, cutoff = store.learning_policy(db)
         if level == "off":
             return []
-        found = timeline.sessions(db, cutoff if level == "new" else None)
+        found = timeline.sessions(db, cutoff if level == "new" else None, store.project)
         done = dict(
             db.execute(
                 "SELECT session,revision FROM read_sessions WHERE model_id=?",

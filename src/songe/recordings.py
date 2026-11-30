@@ -203,7 +203,7 @@ def learned_sessions(store, now=None):
         }
     covered = {}  # exchange id -> learned by every learner covering it so far
     keep = set()  # sessions some learner checks with (drift set)
-    for row in registry.entries(store):
+    for row in registry.learners(store):
         level = row.get("learning_level", "off")
         if level == "off":
             if row.get("support") == "unsupported":
@@ -216,7 +216,9 @@ def learned_sessions(store, now=None):
             continue
         learner = store.scoped(row["id"])
         with learner.connect() as db:
-            window = timeline.sessions(db, row.get("learning_cutoff") if level == "new" else None)
+            window = timeline.sessions(
+                db, row.get("learning_cutoff") if level == "new" else None, learner.project
+            )
             read = dict(
                 db.execute(
                     "SELECT session, revision FROM read_sessions WHERE model_id=?",

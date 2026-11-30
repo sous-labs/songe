@@ -205,7 +205,40 @@ SHARED_STATE = {
     "interface_settings",
     "memory_pressure_history",
     "cloud",
+    "projects",
 }
+
+# Observations about the physical model (its memory fit, its downloads), the
+# same for every project that learns on it: a project learner reads and
+# writes them in its model's own scope.
+PHYSICAL_STATE = {
+    "calibration",
+    "calibration_progress",
+    "capability_error",
+    "download_original",
+    "machine_measured",
+    "teacher_gain",
+    "unloads_model",
+}
+
+# A learner is a model, or a model and one project (X-Songe-Project). Its
+# key names both; the model part alone names the physical model.
+LEARNER_SEP = "@@"
+
+
+def learner_key(model, project=""):
+    return f"{model}{LEARNER_SEP}{project}" if model and project else model
+
+
+def config_learner(config):
+    """The learner key of a model config (Config.project: its project)."""
+    return learner_key(config.model_key, getattr(config, "project", ""))
+
+
+def split_learner(key):
+    """(model, project) of a learner key; project is "" for a model alone."""
+    model, _, project = str(key or "").partition(LEARNER_SEP)
+    return (model, project) if key else (key, "")
 
 
 def strip_example(example):
@@ -237,20 +270,35 @@ HINDSIGHT = (
 class Store:
     model_id = ""
     model_key = None
+    project = ""
 
-    def scoped(self, model):
+    def scoped(self, model, project=None):
+        """This model's learner, or with a project (or a learner key naming
+        one) that project's learner on the same physical model."""
+        model, named = split_learner(model)
+        project = named if project is None else project
         view = object.__new__(type(self))
         view.root, view.path = self.root, self.path
         view.model_key = model
-        view.model_id = "" if model == self.get("primary_model") else model
+        view.project = project or ""
+        view.model_id = (
+            "" if model == self.get("primary_model") and not project
+            else learner_key(model, project)
+        )
         return view
 
+    @property
+    def learner(self):
+        """This scope's learner key (None for the installation)."""
+        return learner_key(self.model_key, self.project) if self.model_key else None
+
     def state_key(self, key):
-        return (
-            f"model:{self.model_id}:{key}"
-            if self.model_id and key not in SHARED_STATE
-            else key
-        )
+        if key in SHARED_STATE:
+            return key
+        if self.project and key in PHYSICAL_STATE:
+            model = self.model_key
+            return key if model == self.get("primary_model") else f"model:{model}:{key}"
+        return f"model:{self.model_id}:{key}" if self.model_id else key
 
     def versions(self):
         with self.connect() as db:
@@ -291,6 +339,10 @@ class Store:
                 # Keep request-start timestamps for traffic history. Older
                 # records use that timestamp when recording time is unknown.
                 db.execute("ALTER TABLE exchanges ADD COLUMN recorded_at REAL")
+            if "project" not in columns:
+                # The project a request named (X-Songe-Project); NULL for a
+                # request that named none. Only that project's learner reads it.
+                db.execute("ALTER TABLE exchanges ADD COLUMN project TEXT")
             columns = {r[1] for r in db.execute("PRAGMA table_info(versions)")}
             for name in ("kind", "base", "training_adapter"):
                 if name not in columns:
@@ -477,6 +529,7 @@ class Store:
         complete=True,
         binding="",
         started=None,
+        project=None,
     ):
         # Giving space back (recordings.compact) can hold the write lock
         # longer than one connection timeout; a recording waits for it (in
@@ -484,12 +537,12 @@ class Store:
         # being lost.
         for attempt in range(RECORD_ATTEMPTS):
             try:
-                return self._record(path, request, response, status, complete, binding, started)
+                return self._record(path, request, response, status, complete, binding, started, project)
             except sqlite3.OperationalError as exc:
                 if "locked" not in str(exc) or attempt == RECORD_ATTEMPTS - 1:
                     raise
 
-    def _record(self, path, request, response, status, complete, binding, started):
+    def _record(self, path, request, response, status, complete, binding, started, project=None):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             cutoff = db.execute(
@@ -508,7 +561,7 @@ class Store:
             ).fetchone()
             last = db.execute("SELECT MAX(id) FROM exchanges").fetchone()[0] or 0
             cur = db.execute(
-                "INSERT INTO exchanges(id,created,path,request,response,status,complete,binding,recorded_at,refs) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO exchanges(id,created,path,request,response,status,complete,binding,recorded_at,refs,project) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     max(last, json.loads(high[0]) if high else 0) + 1,
                     started if started is not None else time.time(),
@@ -520,6 +573,7 @@ class Store:
                     binding,
                     time.time(),
                     refs,
+                    project or None,
                 ),
             )
             messages = request.get("messages") if isinstance(request, dict) else None
@@ -614,7 +668,7 @@ class Store:
                 "INSERT INTO events(created,model_id,stage,text) VALUES (?,?,?,?)",
                 (
                     time.time(),
-                    self.model_key or "",
+                    self.learner or "",
                     "swap",
                     "original model in use"
                     if str(target).startswith("base")
@@ -638,7 +692,7 @@ class Store:
 
         Best effort from any process; a busy store never fails the work."""
         # Flow names the model of every line, the primary model's too.
-        model_id = (self.model_key or "") if model_id is None else model_id
+        model_id = (self.learner or "") if model_id is None else model_id
         text = str(text)[:300]
         try:
             with self.connect() as db:
@@ -686,7 +740,7 @@ class Store:
                     + "ORDER BY created DESC, id DESC LIMIT :limit",
                     {
                         "model": self.model_id,
-                        "key": self.model_key or "",
+                        "key": self.learner or "",
                         "limit": limit,
                     },
                 )
@@ -722,7 +776,7 @@ class Store:
                         "INSERT INTO events(created,model_id,stage,text) VALUES (?,?,?,?)",
                         (
                             time.time(),
-                            self.model_key or "",
+                            self.learner or "",
                             "cycle",
                             f"#{night_id} {change}",
                         ),
@@ -1035,16 +1089,26 @@ class Store:
 
     def _learning_filter(self, db):
         level, cutoff = self.learning_policy(db)
-        if level == "all":
-            return "1", ()
-        if level == "off" or cutoff is None:
+        if level == "off" or (level != "all" and cutoff is None):
             return "0", ()
+        if not self.model_key:
+            return "1", ()  # The unscoped view reconstructs shared history.
+        # A project learner learns from its project's requests only; a model
+        # alone from requests that named no project.
+        source = "e.id=json_extract(s.payload,'$.source_id')"
+        scope, params = (
+            (f"EXISTS (SELECT 1 FROM exchanges e WHERE {source} AND e.project=?)", (self.project,))
+            if self.project
+            else (f"NOT EXISTS (SELECT 1 FROM exchanges e WHERE {source} AND e.project IS NOT NULL)", ())
+        )
+        if level == "all":
+            return scope, params
         # Use the original recording time, never a later hindsight revision.
         # A model's first request starts before registration but is recorded
         # afterward, so request-start time would incorrectly exclude it.
         return (
-            "EXISTS (SELECT 1 FROM exchanges e WHERE e.id=json_extract(s.payload,'$.source_id') AND COALESCE(e.recorded_at,e.created)>?)",
-            (cutoff,),
+            f"EXISTS (SELECT 1 FROM exchanges e WHERE {source} AND COALESCE(e.recorded_at,e.created)>?) AND {scope}",
+            (cutoff, *params),
         )
 
     def test_moment_conversations(self):

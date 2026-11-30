@@ -336,7 +336,7 @@ def saved_min_sessions(store):
         if store.model_key:
             from .models.registry import model_config
 
-            config = model_config(config, store, store.model_key)
+            config = model_config(config, store, store.learner)
         return config.quick_min_sessions
     except Exception:  # noqa: BLE001 - a broken file must not stop learning
         return Config.quick_min_sessions

@@ -55,7 +55,7 @@ def restore_artifact(store, config, version, platform, check=lambda: None):
     (store.root / PROGRESS).unlink(missing_ok=True)
     store.set(
         "restoring",
-        {"version": version["id"], "model": store.model_key, "started": time.time()},
+        {"version": version["id"], "model": store.learner, "started": time.time()},
     )
     try:
         export_candidate(

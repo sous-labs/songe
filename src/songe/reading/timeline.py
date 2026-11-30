@@ -194,7 +194,7 @@ def _flat(text_):
     return " ".join((text_ or "").split())
 
 
-def sessions(db, cutoff=None):
+def sessions(db, cutoff=None, project=None):
     """{session: [exchange ids]} for every linked session, oldest first.
 
     A session is the exchanges under one prefix-linking root, with two fixes:
@@ -204,6 +204,9 @@ def sessions(db, cutoff=None):
     title requests are left out. The key is the first root.
 
     `cutoff`: only exchanges recorded after it (a learner set to `new`).
+
+    `project`: only exchanges of that project ("": those that named none),
+    for one learner (Store.project); None: every exchange.
 
     Cached per database until an exchange, step or prefix is added or
     removed: the dashboard asks several times a second."""
@@ -228,6 +231,14 @@ def sessions(db, cutoff=None):
             )
         }
         merged = {k: v & recent for k, v in merged.items()}
+    if project is not None:
+        mine = {
+            r[0]
+            for r in db.execute(
+                "SELECT id FROM exchanges WHERE COALESCE(project,'')=?", (project,)
+            )
+        }
+        merged = {k: v & mine for k, v in merged.items()}
     return {
         root: sorted(ids)
         for root, ids in sorted(merged.items(), key=lambda kv: min(kv[1] or {0}))
