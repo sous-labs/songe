@@ -165,6 +165,21 @@ Write {count} messages someone might send a general assistant where this feedbac
 
 Answer with JSON only: {{"messages": ["...", "..."]}}"""
 
+
+CONTRAST_FAMILY = """A user gave an assistant this feedback once:
+{feedback}
+
+What the assistant took from it:
+{lesson}
+
+Task family: {family}
+Write exactly {count} different messages for this task family:
+{instruction}
+
+EVERY message must belong to this family; do not mix in other kinds of task. Ask for developed content, worded as people really type. Each request must be complete on its own: include needed code, inputs and facts, with no placeholders such as [code] or [insert text]. The feedback must have nothing to do with a good answer. Do not mention the feedback or tell the assistant to follow it.
+
+Answer with JSON only: {{"messages": ["...", "..."]}}"""
+
 CONTEXT_LIKE = """A user sent this message, including source material and a question:
 {asked}
 

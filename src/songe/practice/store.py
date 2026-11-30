@@ -101,6 +101,7 @@ def cluster_of(store):
 # A contrast scene's row: an everyday message where its lesson must not
 # change the answer (write_contrast). Never a lesson's own scene.
 NOT_CONTRAST = "json_extract(payload,'$.contrast') IS NULL"
+CONTRAST_REVISION = 3
 
 
 def wanted(store, per_signal, kept=0, most=0):
@@ -151,24 +152,35 @@ def wanted_contrast(store, per_lesson):
     lesson that has a kept scene to train on."""
     if per_lesson <= 0:
         return []
-    have, contrast, kept = {}, {}, set()
+    have, contrast, last, kept = {}, {}, {}, set()
     with store.connect() as db:
-        for sig, own, good, other in db.execute(
-            "SELECT signal_id, SUM(c IS NULL), SUM(kept AND c IS NULL), SUM(c IS NOT NULL) FROM"
-            " (SELECT signal_id, kept, json_extract(payload,'$.contrast') AS c FROM practice WHERE model_id=?)"
-            " GROUP BY signal_id",
-            (store.model_id,),
+        for sig, own, good, current, highest in db.execute(
+            "SELECT signal_id, SUM(c IS NULL), SUM(kept AND c IS NULL),"
+            " SUM(c IS NOT NULL AND revision=?),"
+            " MAX(CASE WHEN c IS NOT NULL THEN COALESCE(variant, CAST(substr(id,instr(id,'#c')+2) AS INTEGER)) ELSE 0 END)"
+            " FROM (SELECT id,signal_id,kept,json_extract(payload,'$.contrast') AS c,"
+            " json_extract(payload,'$.contrast_revision') AS revision,json_extract(payload,'$.variant') AS variant"
+            " FROM practice WHERE model_id=?) GROUP BY signal_id",
+            (CONTRAST_REVISION, store.model_id),
         ):
-            have[sig], contrast[sig] = own or 0, other or 0
+            have[sig], contrast[sig], last[sig] = own or 0, current or 0, highest or 0
             if good:
                 kept.add(sig)
     out = []
     for group in clusters(lesson_signals(store), have):
-        s = group[0]
-        missing = [n for n in range(1, per_lesson + 1) if n > contrast.get(s["id"], 0)]
-        if s["id"] in kept and missing:
-            out.append((s, missing))
+        signal = group[0]
+        start = last.get(signal["id"], 0) + 1
+        remaining = max(0, per_lesson - sum(contrast.get(member["id"], 0) for member in group))
+        if signal["id"] in kept and remaining:
+            out.append((signal, list(range(start, start + remaining))))
     return out
+
+
+def retire_legacy_contrast(store):
+    """Preserve earlier rows for audit; refresh their limited task coverage once."""
+    for row in practice(store):
+        if row.get("contrast") and row.get("contrast_revision") != CONTRAST_REVISION and row.get("drop") != "legacy_contrast_coverage":
+            save(store, row | {"drop": "legacy_contrast_coverage"})
 
 
 def practice(store, *, kept=None):
@@ -396,7 +408,8 @@ async def like_messages(reader, request, count, answer="", written=()):
         for text in got.get("messages") or []:
             text = text.strip() if isinstance(text, str) else ""
             key = " ".join(text.lower().split())
-            if text and key not in seen:
+            placeholder = re.search(r"(?<!\w)\[(?:code|paste (?:code|data)|insert (?:code|data|text)(?: here)?)\]", text, re.I)
+            if text and key not in seen and not placeholder:
                 seen.add(key)
                 messages.append(text)
     return messages[:count]
@@ -478,6 +491,8 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
 
     deadline = time.monotonic() + seconds if seconds else None
     await asyncio.to_thread(retire_contextless, store)
+    if contrast > 0:
+        await asyncio.to_thread(retire_legacy_contrast, store)
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
     done = 0
     while True:
@@ -597,6 +612,7 @@ async def write_contrast(store, reader, todo, deadline):
                 "signal_id": signal["id"],
                 "signal": {k: signal.get(k) for k in ("type", "source", "lesson", "generality", "session", "from")},
                 "contrast": True,
+                "contrast_revision": CONTRAST_REVISION,
                 "variant": n,
                 "scene": {"request": text},
                 "teacher_note": "",
@@ -630,15 +646,36 @@ async def write_contrast(store, reader, todo, deadline):
     return done, False
 
 
+CONTRAST_FAMILIES = (
+    ("code", "Ask for code and an explanation, or show a complete failing code example with its input and ask for a reasoned fix."),
+    ("explanation", "Ask for a detailed technical or factual explanation of how or why something works. No email drafts, poems or plans."),
+    ("creative", "Ask for a developed story, scene or detailed character profile, not a short poem, a list of names or an email."),
+    ("planning", "Ask for a multi-step plan with reasons and concrete constraints. No standalone letter or email drafts."),
+)
+
+
 async def contrast_messages(reader, signal, count):
-    """`count` everyday messages where the signal's lesson does not apply."""
+    """Different task families, not eight short everyday questions."""
     guide = timeline.clip(signal.get("text") or "", 400).strip()
-    prompt = P.CONTRAST.format(lesson=signal["lesson"], feedback=guide or signal["lesson"], count=count)
-    got = await reader.ask(prompt, P.LIKE_SCHEMA, "dream", temperature=0.8, max_tokens=300 + 150 * count)
+    groups = [("everyday", "", count)] if count < len(CONTRAST_FAMILIES) else [
+        (kind, instruction, count // len(CONTRAST_FAMILIES) + (i < count % len(CONTRAST_FAMILIES)))
+        for i, (kind, instruction) in enumerate(CONTRAST_FAMILIES)
+    ]
     out, seen = [], set()
-    for text in got.get("messages") or []:
-        text = text.strip() if isinstance(text, str) else ""
-        if text and text.lower() not in seen:
-            seen.add(text.lower())
-            out.append(text)
+    for kind, instruction, number in groups:
+        template = P.CONTRAST_FAMILY if instruction else P.CONTRAST
+        prompt = template.format(lesson=signal["lesson"], feedback=guide or signal["lesson"],
+                                 count=number, family=kind, instruction=instruction)
+        got = await reader.ask(prompt, P.LIKE_SCHEMA, "dream", temperature=0.8, max_tokens=300 + 150 * number)
+        added = 0
+        for text in got.get("messages") or []:
+            text = text.strip() if isinstance(text, str) else ""
+            key = " ".join(text.lower().split())
+            placeholder = re.search(r"(?<!\w)\[(?:code|paste (?:code|data)|insert (?:code|data|text)(?: here)?)\]", text, re.I)
+            if text and key not in seen and not placeholder:
+                seen.add(key)
+                out.append(text)
+                added += 1
+                if added >= number:
+                    break
     return out[:count]
