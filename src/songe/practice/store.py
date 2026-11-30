@@ -111,13 +111,15 @@ def wanted(store, per_signal, kept=0, most=0):
     kept: a lesson with fewer kept scenes than this gets per_signal more,
     round after round, until `most` are written (Config.practice_kept)."""
     with store.connect() as db:
-        have, held = {}, {}
-        for signal_id, n, k in db.execute(
-            "SELECT signal_id, COUNT(*), SUM(kept) FROM practice WHERE model_id=? AND "
+        have, held, offsets = {}, {}, {}
+        for signal_id, n, k, offset in db.execute(
+            "SELECT signal_id, SUM(COALESCE(json_extract(payload,'$.legacy_missing_context'),0)=0), SUM(kept),"
+            " MAX(CASE WHEN json_extract(payload,'$.legacy_missing_context') THEN json_extract(payload,'$.variant') ELSE 0 END)"
+            " FROM practice WHERE model_id=? AND "
             + NOT_CONTRAST + " GROUP BY signal_id",
             (store.model_id,),
         ):
-            have[signal_id], held[signal_id] = n, k or 0
+            have[signal_id], held[signal_id], offsets[signal_id] = n, k or 0, offset or 0
     out = []
     for group in clusters(lesson_signals(store), have):
         s = group[0]
@@ -125,7 +127,8 @@ def wanted(store, per_signal, kept=0, most=0):
         top = min(per_signal, most) if kept and most > 0 else per_signal
         if kept and written >= per_signal and held.get(s["id"], 0) < kept:
             top = min(most or per_signal, written + per_signal)
-        missing = [v for v in range(1, top + 1) if v > written]
+        offset = offsets.get(s["id"], 0)
+        missing = [offset + v for v in range(1, top + 1) if v > written]
         if missing:
             out.append((s, missing))
     # The user's own rules first: a capped Dream must not leave them out.
@@ -139,6 +142,7 @@ def wants(store, config):
     return bool(
         wanted(store, config.practice_per_signal, config.practice_kept, config.practice_written_max)
         or wanted_contrast(store, config.practice_contrast)
+        or legacy_context(store)
     )
 
 
@@ -204,6 +208,60 @@ def save(store, row):
                 time.time(),
             ),
         )
+
+
+def has_source_context(text):
+    """A labelled source excerpt followed by its question, not a bare lookup."""
+    if not isinstance(text, str):
+        return False
+    heading = re.search(r"(?im)^\s*(?:context|notes?|documents?|sources?)[^\n]{0,100}:\s*\n", text)
+    question = re.search(r"(?im)^\s*question\s*:", text[heading.end():]) if heading else None
+    if not question:
+        return False
+    excerpt = text[heading.end():heading.end() + question.start()]
+    material = re.sub(r"(?m)^\s*(?:\[\[.*?\]\]|#+[^\n]*|---)\s*$", "", excerpt).strip()
+    return bool(material)
+
+
+def request_for(store, signal):
+    from ..parts import request_of
+
+    step = min(int(n) for n in signal["exchanges"])
+    with store.connect() as db:
+        return request_of(db, signal["exchanges"][str(step)])
+
+
+def legacy_context(store):
+    """Old context-dependent scenes that lost their source. Never mark a
+    failed new-format attempt as legacy: it still counts against the cap."""
+    by_id = {s["id"]: s for s in lesson_signals(store)}
+    required, rows = {}, []
+    for row in practice(store):
+        signal = row["signal_id"]
+        if row.get("contrast") or row.get("context_mode") or row.get("legacy_missing_context") or signal not in by_id:
+            continue
+        if signal not in required:
+            try:
+                request = request_for(store, by_id[signal])
+                required[signal] = bool(request and not request.get("tools") and has_source_context(asked(request)))
+            except (LookupError, TypeError, ValueError):
+                required[signal] = False
+        if required[signal] and not has_source_context((row.get("scene") or {}).get("request")):
+            rows.append(row)
+    return rows
+
+
+def retire_contextless(store):
+    """Keep the audit and identifiers, retire unusable old practice, and
+    give the fixed writer a fresh bounded allowance beyond those ids."""
+    rows = legacy_context(store)
+    for row in rows:
+        row["legacy_missing_context"] = True
+        row.setdefault("checks", {})["built"] = False
+        row.setdefault("why", {})["missing_context"] = True
+        row["drop"] = "built"
+        save(store, row)
+    return len(rows)
 
 
 def source(store, signal):
@@ -296,18 +354,32 @@ async def like_messages(reader, request, count, answer="", written=()):
     fewer). With the answer the feedback was about, the writer sees it too.
     written: messages of earlier rounds, which the writer is told not to
     repeat."""
+    contextual = has_source_context(asked(request))
+    batch = 4 if contextual else LIKE_BATCH
     earlier = [t for t in written if t]
     seen, messages = {" ".join(t.lower().split()) for t in earlier}, []
-    for _ in range(-(-count // LIKE_BATCH) + 1):
-        n = min(LIKE_BATCH, count - len(messages))
+    for _ in range(-(-count // batch) + 1):
+        n = min(batch, count - len(messages))
         if n <= 0:
             break
         said = timeline.clip(asked(request), 1200)
-        prompt = (
-            P.LIKE_ANSWER.format(asked=said, answer=answer[:1200], count=n)
-            if answer
-            else P.LIKE.format(asked=said, count=n)
-        )
+        if contextual:
+            raw = asked(request)
+            said = raw if len(raw) <= 4000 else raw[:2500] + " … " + raw[-1500:]
+            missing = ((len(earlier) + len(messages)) // batch) % 2
+            coverage = (
+                "In EVERY message, the question asks one specific detail the excerpt does NOT state. "
+                "Give related concrete facts, but omit that detail. Do not tell the assistant it is missing."
+                if missing else
+                "In EVERY message, the question is fully answerable from the excerpt. Include all facts needed to answer."
+            )
+            prompt = P.CONTEXT_LIKE.format(asked=said, count=n, coverage=coverage)
+        else:
+            prompt = (
+                P.LIKE_ANSWER.format(asked=said, answer=answer[:1200], count=n)
+                if answer
+                else P.LIKE.format(asked=said, count=n)
+            )
         if messages or earlier:
             # A second call with the same words would get the first call's
             # answer back (the reader caches by question): it is told what
@@ -319,7 +391,7 @@ async def like_messages(reader, request, count, answer="", written=()):
                 + "\n\nAnswer with JSON only",
             )
         got = await reader.ask(
-            prompt, P.LIKE_SCHEMA, "dream", temperature=0.8, max_tokens=300 + 150 * n
+            prompt, P.LIKE_SCHEMA, "dream", temperature=0.8, max_tokens=300 + (800 if contextual else 150) * n
         )
         for text in got.get("messages") or []:
             text = text.strip() if isinstance(text, str) else ""
@@ -342,6 +414,7 @@ async def write_like(store, reader, signal, variant, request, items, lessons, te
         "topic": None,
         "scene": {"request": text} if text else {"error": "no message written"},
         "teacher_note": P.teacher_note(signal),
+        "context_mode": "inline" if has_source_context(asked(request)) else "question",
     }
     if text:
         frame = frame_from_request(request, "chat")
@@ -352,6 +425,12 @@ async def write_like(store, reader, signal, variant, request, items, lessons, te
             problems=[],
             final_files={},
         )
+        if row["context_mode"] == "inline" and not has_source_context(text):
+            row["problems"] = ["source context missing from the new request"]
+        if row["context_mode"] == "inline":
+            question = re.search(r"(?ims)^\s*question\s*:(.*)", text)
+            if question and re.search(r"(?i)\((?:from|source)\s*:", question[1]):
+                row["problems"].append("source citation included in the question")
     else:
         row["problems"] = [row["scene"]["error"]]
     row["checks"], row["drop"], row["why"] = await check(
@@ -384,7 +463,7 @@ def written_requests(store, signal_id, replacing=()):
     with store.connect() as db:
         rows = db.execute(
             "SELECT json_extract(payload,'$.scene.request'), json_extract(payload,'$.variant') FROM practice"
-            " WHERE model_id=? AND signal_id=? AND " + NOT_CONTRAST + " ORDER BY created",
+            " WHERE model_id=? AND signal_id=? AND " + NOT_CONTRAST + " AND COALESCE(json_extract(payload,'$.legacy_missing_context'),0)=0 ORDER BY created",
             (store.model_id, signal_id),
         ).fetchall()
     return [text for text, variant in rows if isinstance(text, str) and variant not in replacing]
@@ -398,6 +477,7 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
     from ..reading.store import signals
 
     deadline = time.monotonic() + seconds if seconds else None
+    await asyncio.to_thread(retire_contextless, store)
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
     done = 0
     while True:
