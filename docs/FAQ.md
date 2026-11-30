@@ -100,7 +100,7 @@ question on stdin, in an empty temporary folder that is removed afterwards.
 It uses your login and your plan: that plan's terms on automated use and on
 training another model with its answers apply, and the calls count against
 its limits. The budget is calls per night (default 200 for Claude Code, 20
-for Codex, which sends roughly 5,000 to 15,000 tokens with every call) instead
+for Codex, which sends roughly 5,000 to 17,000 tokens with every call) instead
 of dollars; the check asks such a CLI about up to 12 answers in one call;
 when the plan's usage limit is reached, Songe stops asking until the next
 night. Claude Code runs with no tools and none of your Claude Code settings or

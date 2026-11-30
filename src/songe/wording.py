@@ -995,7 +995,7 @@ def agent_disclaimer(provider):
         # Live (2026-11-30, cut down by cloud/agents.LEAN): 4.7k tokens for a
         # one-word question, 5.2k to 5.5k for 8 to 12 judged answers; up to
         # about 17k for 12 of the longest.
-        lines.append("Each call uses roughly 5,000 to 15,000 tokens of your Codex plan, however"
+        lines.append("Each call uses roughly 5,000 to 17,000 tokens of your Codex plan, however"
                      " short the question: Codex sends its own instructions every time.")
     return lines
 
