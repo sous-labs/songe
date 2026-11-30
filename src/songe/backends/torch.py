@@ -954,6 +954,7 @@ class TorchBackend:
         config = self.config
         prompt, teacher_prompt = paired_prompts(self.tokenizer, step, config)
         y, forced = lesson_tokens(self, step, prompt, seed, rollout)
+        preserving = step.get("contrast") and not step.get("hindsight") and config.contrast_kl_only
         teacher_context = self.teacher() if step.get("hindsight") else self.base()
         teacher_h = self.teacher_hidden(teacher_prompt, y, teacher_context)
         self.check()
@@ -1005,7 +1006,7 @@ class TorchBackend:
 
             # On the teacher's own answer the turn's end is left out of the
             # divergence wherever the answer goes on (prompts.answer_goes_on).
-            ends = ending_tokens(self.tokenizer, step) if forced else []
+            ends = ending_tokens(self.tokenizer, step) if forced and not preserving else []
             goes_on = answer_goes_on(self.tokenizer, step, y) if ends else []
 
             def head_loss(student_h, teacher_h, target, going):
@@ -1044,7 +1045,7 @@ class TorchBackend:
                 end = min(start + config.token_chunk, len(y))
                 target = (
                     self.torch.tensor(y[start:end], device=self.device)
-                    if forced and config.forced_target_loss
+                    if forced and config.forced_target_loss and not preserving
                     else None
                 )
                 going = (

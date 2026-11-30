@@ -820,3 +820,53 @@ def test_a_step_trained_along_its_teachers_answer_gets_no_rollout(backend, step)
     forced = step | {"teacher_answer": {"content": "correct Answer", "finished": True}}
     out = backend.rollouts([forced, step, step], [1, 2, 3])
     assert out[0] is None and out[1] is not None and out[2] is not None
+
+
+def test_kl_only_contrast_does_not_sharpen_an_unchanged_base(backend, step):
+    sample = step | {"hindsight": [], "contrast": True,
+                     "teacher_answer": {"content": "correct Answer", "finished": True}}
+    # Injecting the flag also makes this a behavioral regression against the
+    # parent: that backend ignores it and still has a nonzero hard-target loss.
+    backend.config.contrast_kl_only = True
+    value, grads, count = backend.train_step(sample)
+    assert count > 0 and abs(value) < 1e-6
+    assert max(g.abs().max().item() for g in grads.values()) < 1e-6
+    backend.config.contrast_kl_only = False
+    legacy, legacy_grads, _ = backend.train_step(sample)
+    assert legacy > 0.1
+    assert max(g.abs().max().item() for g in legacy_grads.values()) > 1e-4
+
+
+def test_kl_only_contrast_keeps_full_base_mass_on_the_same_states(backend, step):
+    from songe.sleep.prompts import answer_tokens
+
+    with torch.no_grad():
+        for name, parameter in backend.model.named_parameters():
+            if "lora_B" in name:
+                parameter.fill_(0.3)
+    sample = step | {"hindsight": [], "contrast": True,
+                     "teacher_answer": {"content": "correct Answer", "finished": True}}
+    backend.config.contrast_kl_only = True
+    backend.config.vocab_clip = 0.0
+    value, grads, count = backend.train_step(sample)
+    tokens = answer_tokens(backend.tokenizer, sample, backend.config)
+    reference, reference_grads, reference_count = backend.train_step(
+        sample | {"teacher_answer": None}, rollout=tokens)
+    assert value > 1e-8 and count == reference_count
+    assert value == pytest.approx(reference, abs=1e-7, rel=1e-5)
+    for name in grads:
+        torch.testing.assert_close(grads[name], reference_grads[name], atol=2e-7, rtol=1e-4)
+
+
+@pytest.mark.parametrize("hindsight", [True, False])
+def test_kl_only_option_does_not_change_lessons_or_cached_rehearsals(backend, step, hindsight):
+    sample = step | {"teacher_answer": {"content": "correct Answer", "finished": True}}
+    if not hindsight:
+        sample = sample | {"hindsight": []}
+    backend.config.contrast_kl_only = False
+    old, old_grads, _ = backend.train_step(sample)
+    backend.config.contrast_kl_only = True
+    new, new_grads, _ = backend.train_step(sample)
+    assert new == pytest.approx(old, abs=1e-7)
+    for name in old_grads:
+        torch.testing.assert_close(new_grads[name], old_grads[name], atol=1e-7, rtol=1e-5)

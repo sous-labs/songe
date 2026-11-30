@@ -424,8 +424,9 @@ def test_memory_sized_interruption_keeps_cycle_resumable(cycle, config, store):
 
 
 @pytest.mark.parametrize("retention", [1.0, 4.0])
+@pytest.mark.parametrize("contrast_kl", [False, True])
 def test_worker_saves_resolved_training_settings_at_cycle_start(
-    cycle, config, store, monkeypatch, retention
+    cycle, config, store, monkeypatch, retention, contrast_kl
 ):
     import sys
 
@@ -437,6 +438,7 @@ def test_worker_saves_resolved_training_settings_at_cycle_start(
     backend, _ = cycle
     config.learning_rate = 6e-5
     config.retention_weight = retention
+    config.contrast_kl_only = contrast_kl
     config.save(store.root)
     path = store.root / "config.toml"
     installation = "".join(
@@ -474,6 +476,9 @@ def test_worker_saves_resolved_training_settings_at_cycle_start(
         # Neutral retention is still shown, but retains the old resumable
         # signature from before the option existed.
         policy.pop("retention_weight")
+    if not contrast_kl:
+        policy.pop("contrast_kl_only")
+    assert saved["contrast_kl_only"]["value"] is contrast_kl
     assert digest(policy) == record["configuration"]
 
     # Same effective policy, different source and a smaller slice.

@@ -515,10 +515,11 @@ class Backend:
             cache = self.frozen(state) if state is not None else None
             return self._text_model().model(ids, cache=cache)[:, positions]
 
-        targeted = forced and config.forced_target_loss
+        preserving = step.get("contrast") and not step.get("hindsight") and config.contrast_kl_only
+        targeted = forced and config.forced_target_loss and not preserving
         # On the teacher's own answer the turn's end is left out of the
         # divergence wherever the answer goes on (prompts.answer_goes_on).
-        ends = ending_tokens(self.tokenizer, step) if forced else []
+        ends = ending_tokens(self.tokenizer, step) if forced and not preserving else []
         goes_on = answer_goes_on(self.tokenizer, step, y) if ends else []
 
         def head_divergence(hidden, teacher, target, going):

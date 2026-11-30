@@ -169,6 +169,10 @@ class Config:
     # Distillation toward the frozen base on contrast/rehearsal states.
     # Hindsight lessons and the forced answer's CE keep their own weight.
     retention_weight: float = 1.0
+    # Contrast answers supply states for matching the original base. This
+    # option keeps its whole distribution, rather than hardening a cached
+    # answer with CE and excluding its stopping probability from KL.
+    contrast_kl_only: bool = False
     beta: float = 0.5
     teacher_top_k: int = 0
     token_chunk: int = 32
@@ -458,7 +462,7 @@ TRAINING_KEYS = (
     "model", "model_ref", "base_identifier", "public_model", "artifact_kind",
     "backend", "torch_options", "force_cpu_training", "learning",
     "rank", "lora_scale", "learning_rate", "accumulation", "passes", "loss", "vocab_clip",
-    "forced_target_loss", "forced_tokens", "retention_weight",
+    "forced_target_loss", "forced_tokens", "retention_weight", "contrast_kl_only",
     "beta", "teacher_top_k", "max_sequence", "response_tokens",
     "hindsight_tokens", "teacher_chunk", "token_chunk",
     "anchor_fraction", "replay_fraction",
@@ -494,4 +498,6 @@ def training_fingerprint(config):
     # signature so adding this option does not discard an interrupted night.
     if config.retention_weight == 1.0:
         settings.pop("retention_weight", None)
+    if not config.contrast_kl_only:
+        settings.pop("contrast_kl_only", None)
     return digest(settings)
