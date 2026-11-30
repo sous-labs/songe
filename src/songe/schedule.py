@@ -3175,6 +3175,13 @@ class ModelScheduler(Scheduler):
                     if not force and (learner.get("dream_stopped") or {}).get("gave_up"):
                         continue  # Stopped after an hour of failed practice: a press starts again.
                     learner.set("dream_stopped", None)
+                    from . import notes
+
+                    # A legacy practice cache can be full before typed
+                    # reading has ever run. Defer its raw user feedback even
+                    # if the served model is unavailable for interpretation.
+                    if learner.get(notes.KEY) is None:
+                        learner.set(notes.KEY, {})
                 if row["id"] not in self.__dict__.setdefault("short_checked", set()):
                     # Once per service start: older lessons get their short form.
                     self.short_checked.add(row["id"])
@@ -3194,6 +3201,10 @@ class ModelScheduler(Scheduler):
                     await asyncio.to_thread(self.missing_packages, row["id"]))
                 if untrainable:
                     logger.warning("practice_skipped %s: missing packages", row["id"])
+                if practice and not unread and not untrainable:
+                    # No new conversations or writing does not mean the
+                    # cached training lessons have been interpreted yet.
+                    await self.quick_dream(row["id"])
                 wants_practice = practice and not untrainable and await asyncio.to_thread(
                     practice_store.wanted, learner, per_signal
                 )

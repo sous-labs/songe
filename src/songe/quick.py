@@ -8,9 +8,10 @@ reach the live prompt. The original signal text remains evidence, not the
 instruction. Legacy clustering below also serves practice and old stores;
 the scheduled Quick Dream always prepares typed interpretations first.
 
-Deep Dream still uses its existing signals/practice policy. Once an adopted
-Dream absorbs a note's signals, that note leaves the prompt. A note the user
-removed never returns.
+Deep Dream keeps its evidence bar and excludes feedback whose typed
+interpretation is pending or not durable. Once an adopted Dream absorbs a
+note's signals, that note leaves the prompt. A note the user removed never
+returns.
 
 State per learner (store scoped to the model), key "prompt_lessons":
 {"version": n, "updated_at": t, "lessons": [Lesson], "removed": [text]}
@@ -265,7 +266,22 @@ def admitted(store, min_sessions=None, without=(), fits=suitable):
     prompt)."""
     if min_sessions is None:
         min_sessions = saved_min_sessions(store)
-    signals = [s for s in reading.signals(store) if fits(s) and s["id"] not in without]
+    from . import notes
+
+    typed = store.get(notes.KEY)
+    # A repeated request to shorten individual answers is still one-off
+    # feedback when interpretation says so. It must not return through the
+    # legacy clustering used by practice, including already-kept scenes.
+    # Tool-result lessons keep their separate evidence policy. Legacy stores
+    # retain theirs until typed preparation starts, before live practice.
+    def durable(s):
+        if typed is None or s.get("source") != "user":
+            return True
+        note = typed.get(s["id"]) if isinstance(typed, dict) else None
+        return isinstance(note, dict) and note.get("kind") in notes.KINDS
+
+    signals = [s for s in reading.signals(store)
+               if fits(s) and s["id"] not in without and durable(s)]
     removed = state(store)["removed"]
     # One wish, one place: notes reading found to repeat an earlier note
     # ({signal: the first signal that noted the wish}) are one cluster with

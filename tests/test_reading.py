@@ -798,6 +798,18 @@ ANSWERS = {
 }
 
 
+def reusable_practice_feedback(monkeypatch):
+    said = "Always check the target file before editing."
+    monkeypatch.setitem(ANSWERS, "classify", {"parts": [{
+        "says_something_is_wrong": True, "kind": "feedback",
+        "type": "correction", "text": said}]})
+    monkeypatch.setitem(ANSWERS, "note_kind", {
+        "kind": "procedure", "durability": "explicit",
+        "text": "Read the target file before making edits.",
+        "scope": "editing project files", "evidence": said, "identity": ""})
+    return said
+
+
 def args(**given):
     from songe.practice.prompts import ARG_FIELDS
 
@@ -855,10 +867,10 @@ async def test_idle_reading_uses_the_learners_own_loaded_model(config, store, mo
     registry.migrate(config, store)
     registry.observe(config, store, "learner")
     registry.set_learning(store, "learner", "all")
-    # The correction in two conversations: wanted once, it is a lesson to
-    # practise only when it comes up again.
-    record_session(store)
-    record_session(store, ask="fix the other failing test")
+    # Durable feedback in two conversations, interpreted before practice.
+    said = reusable_practice_feedback(monkeypatch)
+    record_session(store, reply_text=said)
+    record_session(store, ask="fix the other failing test", reply_text=said)
     learner = store.scoped("learner")
     scheduler, asked = scheduler_for(config, store, monkeypatch, loaded=["someone-else"])
     assert await scheduler.read_sessions() == 0  # its own model is not loaded
@@ -1619,7 +1631,7 @@ async def test_practice_that_cannot_reach_the_server_backs_off_then_stops_the_dr
     registry.migrate(config, store)
     registry.observe(config, store, "learner")
     registry.set_learning(store, "learner", "all")
-    record_session(store)
+    record_session(store, reply_text=reusable_practice_feedback(monkeypatch))
     learner = store.scoped("learner")
     scheduler, _ = scheduler_for(config, store, monkeypatch, loaded=["learner"])
     tries = []
@@ -2776,8 +2788,9 @@ async def test_an_idle_deep_dream_writes_no_practice_a_quantized_base_cannot_tra
     registry.migrate(config, store)
     registry.observe(config, store, "learner")
     registry.set_learning(store, "learner", "all")
-    record_session(store)
-    record_session(store, ask="fix the other failing test")
+    said = reusable_practice_feedback(monkeypatch)
+    record_session(store, reply_text=said)
+    record_session(store, ask="fix the other failing test", reply_text=said)
     learner = store.scoped("learner")
     scheduler, _ = scheduler_for(config, store, monkeypatch, loaded=["learner"])
     from songe.practice import store as practice

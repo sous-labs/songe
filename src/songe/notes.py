@@ -226,6 +226,11 @@ async def prepare(store, reader):
     Separate state leaves signals/practice and original text intact. Old prompt
     notes cannot bypass interpretation. A stopped pass resumes next idle gap.
     """
+    if store.get(KEY) is None:
+        # Preparation can stop before the first answer. Mark pending user
+        # interpretations before any await, so practice cannot use raw
+        # feedback as a fallback while the rest waits for another idle gap.
+        store.set(KEY, {})
     # Like the turn judgement, distinguishing a complaint from the concrete
     # instruction beside it benefits from the reader's bounded reasoning.
     reader.think.add("note_kind")
