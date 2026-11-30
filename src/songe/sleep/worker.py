@@ -817,7 +817,7 @@ def run(
         # thing (practice.store.clusters), so all of them count as trained.
         from ..practice.store import cluster_of
 
-        practised = {s["signal_id"] for s in pool if s.get("practice") and s.get("signal_id")}
+        practised = {s["signal_id"] for s in pool if s.get("practice") and s.get("signal_id") and not s.get("contrast")}
         same = cluster_of(store)
         record["trained_signals"] = sorted(
             {member for signal in practised for member in same.get(signal, [signal])}
@@ -1394,7 +1394,7 @@ def run(
                         [
                             "trained",
                             practice_moments(
-                                store, pool[: config.example_trained], "trained"
+                                store, [s for s in pool if not s.get("contrast")][: config.example_trained], "trained"
                             ),
                         ],
                     ],

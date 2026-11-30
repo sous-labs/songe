@@ -98,26 +98,72 @@ def cluster_of(store):
     return out
 
 
-def wanted(store, per_signal):
+# A contrast scene's row: an everyday message where its lesson must not
+# change the answer (write_contrast). Never a lesson's own scene.
+NOT_CONTRAST = "json_extract(payload,'$.contrast') IS NULL"
+
+
+def wanted(store, per_signal, kept=0, most=0):
     """[(signal, variants still to write)] for this learner, oldest first:
     one set of scenes per cluster of signals that teach the same thing (live:
-    six identical corrections wrote up to 18 scenes on one rule)."""
+    six identical corrections wrote up to 18 scenes on one rule).
+
+    kept: a lesson with fewer kept scenes than this gets per_signal more,
+    round after round, until `most` are written (Config.practice_kept)."""
     with store.connect() as db:
-        have = {}
-        for signal_id, n in db.execute(
-            "SELECT signal_id, COUNT(*) FROM practice WHERE model_id=? GROUP BY signal_id",
+        have, held = {}, {}
+        for signal_id, n, k in db.execute(
+            "SELECT signal_id, COUNT(*), SUM(kept) FROM practice WHERE model_id=? AND "
+            + NOT_CONTRAST + " GROUP BY signal_id",
             (store.model_id,),
         ):
-            have[signal_id] = n
+            have[signal_id], held[signal_id] = n, k or 0
     out = []
     for group in clusters(lesson_signals(store), have):
         s = group[0]
         written = max(have.get(m["id"], 0) for m in group)
-        missing = [v for v in range(1, per_signal + 1) if v > written]
+        top = min(per_signal, most) if kept and most > 0 else per_signal
+        if kept and written >= per_signal and held.get(s["id"], 0) < kept:
+            top = min(most or per_signal, written + per_signal)
+        missing = [v for v in range(1, top + 1) if v > written]
         if missing:
             out.append((s, missing))
     # The user's own rules first: a capped Dream must not leave them out.
     out.sort(key=lambda pair: pair[0].get("from") != "rules")
+    return out
+
+
+def wants(store, config):
+    """Whether a Deep Dream has practice to write: scenes (wanted) or
+    contrast scenes (wanted_contrast), as config sets their numbers."""
+    return bool(
+        wanted(store, config.practice_per_signal, config.practice_kept, config.practice_written_max)
+        or wanted_contrast(store, config.practice_contrast)
+    )
+
+
+def wanted_contrast(store, per_lesson):
+    """[(signal, contrast numbers still to write)]: per_lesson for each
+    lesson that has a kept scene to train on."""
+    if per_lesson <= 0:
+        return []
+    have, contrast, kept = {}, {}, set()
+    with store.connect() as db:
+        for sig, own, good, other in db.execute(
+            "SELECT signal_id, SUM(c IS NULL), SUM(kept AND c IS NULL), SUM(c IS NOT NULL) FROM"
+            " (SELECT signal_id, kept, json_extract(payload,'$.contrast') AS c FROM practice WHERE model_id=?)"
+            " GROUP BY signal_id",
+            (store.model_id,),
+        ):
+            have[sig], contrast[sig] = own or 0, other or 0
+            if good:
+                kept.add(sig)
+    out = []
+    for group in clusters(lesson_signals(store), have):
+        s = group[0]
+        missing = [n for n in range(1, per_lesson + 1) if n > contrast.get(s["id"], 0)]
+        if s["id"] in kept and missing:
+            out.append((s, missing))
     return out
 
 
@@ -244,11 +290,14 @@ def answered(store, signal):
     return timeline.text(message.get("content")).strip()
 
 
-async def like_messages(reader, request, count, answer=""):
+async def like_messages(reader, request, count, answer="", written=()):
     """`count` new user messages of the same kind as the one a plain chat's
     lesson came from, asked for twelve at a time (fewer when the model wrote
-    fewer). With the answer the feedback was about, the writer sees it too."""
-    seen, messages = set(), []
+    fewer). With the answer the feedback was about, the writer sees it too.
+    written: messages of earlier rounds, which the writer is told not to
+    repeat."""
+    earlier = [t for t in written if t]
+    seen, messages = {" ".join(t.lower().split()) for t in earlier}, []
     for _ in range(-(-count // LIKE_BATCH) + 1):
         n = min(LIKE_BATCH, count - len(messages))
         if n <= 0:
@@ -259,14 +308,14 @@ async def like_messages(reader, request, count, answer=""):
             if answer
             else P.LIKE.format(asked=said, count=n)
         )
-        if messages:
+        if messages or earlier:
             # A second call with the same words would get the first call's
             # answer back (the reader caches by question): it is told what
             # is written already.
             prompt = prompt.replace(
                 "\n\nAnswer with JSON only",
                 "\n\nAlready written, write different ones:\n"
-                + "\n".join(f"- {m}" for m in messages)
+                + "\n".join(f"- {timeline.clip(m, 200)}" for m in earlier[-LIKE_BATCH * 2:] + messages)
                 + "\n\nAnswer with JSON only",
             )
         got = await reader.ask(
@@ -274,8 +323,9 @@ async def like_messages(reader, request, count, answer=""):
         )
         for text in got.get("messages") or []:
             text = text.strip() if isinstance(text, str) else ""
-            if text and text.lower() not in seen:
-                seen.add(text.lower())
+            key = " ".join(text.lower().split())
+            if text and key not in seen:
+                seen.add(key)
                 messages.append(text)
     return messages[:count]
 
@@ -329,17 +379,57 @@ async def scene_row(store, reader, signal, v, request, items, lessons, workdir, 
             await asyncio.sleep(wait)
 
 
-async def write(store, reader, per_signal, *, limit=None):
-    """Write missing scenes until done or the user returns. Returns how many
-    scenes were written (kept or not)."""
-    from ..reading.extract import workdir_of
+def written_requests(store, signal_id, replacing=()):
+    """The opening messages of a lesson's scenes written so far."""
+    with store.connect() as db:
+        rows = db.execute(
+            "SELECT json_extract(payload,'$.scene.request'), json_extract(payload,'$.variant') FROM practice"
+            " WHERE model_id=? AND signal_id=? AND " + NOT_CONTRAST + " ORDER BY created",
+            (store.model_id, signal_id),
+        ).fetchall()
+    return [text for text, variant in rows if isinstance(text, str) and variant not in replacing]
+
+
+async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None):
+    """Write missing scenes until done, the user returns or `seconds` pass.
+    With kept, rounds go on while a lesson is short of kept scenes (wanted);
+    then each lesson's contrast scenes. Returns how many scenes were written
+    (kept or not)."""
     from ..reading.store import signals
 
-    todo = await asyncio.to_thread(wanted, store, per_signal)
+    deadline = time.monotonic() + seconds if seconds else None
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
     done = 0
+    while True:
+        todo = await asyncio.to_thread(
+            *((wanted, store, per_signal, kept, most) if kept else (wanted, store, per_signal))
+        )
+        if not todo:
+            break
+        n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline)
+        done += n
+        if stopped:
+            return done
+        if not n or not kept:
+            break
+    todo = await asyncio.to_thread(wanted_contrast, store, contrast)
+    n, _ = await write_contrast(store, reader, todo[:limit] if limit else todo, deadline)
+    return done + n
+
+
+def past(deadline):
+    return deadline is not None and time.monotonic() > deadline
+
+
+async def write_round(store, reader, todo, lessons, deadline):
+    """One round of scenes: (how many were written, stopped early)."""
+    from ..reading.extract import workdir_of
+
+    done = 0
     failed, last = 0, None
-    for signal, variants in todo[:limit] if limit else todo:
+    for signal, variants in todo:
+        if past(deadline):
+            return done, True
         request, items = await asyncio.to_thread(source, store, signal)
         if not request:
             continue
@@ -354,10 +444,11 @@ async def write(store, reader, per_signal, *, limit=None):
                     texts = await like_messages(
                         reader, request, len(variants),
                         await asyncio.to_thread(answered, store, signal),
+                        await asyncio.to_thread(written_requests, store, signal["id"], variants),
                     )
                     break
                 except Stopped:
-                    return done
+                    return done, True
                 except Exception as exc:
                     logger.warning("practice_scene_failed %s: %s: %s", signal["id"], type(exc).__name__, exc)
                     last = exc
@@ -370,17 +461,16 @@ async def write(store, reader, per_signal, *, limit=None):
                     raise PracticeFailed(f"{type(last).__name__}: {last}") from last
                 continue
 
-        # A plain chat's scenes do not share a workspace: AT_ONCE of them are
-        # answered at the same time. Scenes with tools stay one at a time.
-        step = AT_ONCE if plain else 1
-        for start in range(0, len(variants), step):
+        # Scenes do not share a workspace (each builds its own from its
+        # files): AT_ONCE of them are written and checked at the same time.
+        for start in range(0, len(variants), AT_ONCE):
             got = await asyncio.gather(
                 *(
                     scene_row(
                         store, reader, signal, v, request, items, lessons, workdir,
                         (texts[variants.index(v)] if variants.index(v) < len(texts) else "") if plain else None,
                     )
-                    for v in variants[start : start + step]
+                    for v in variants[start : start + AT_ONCE]
                 )
             )
             stopped = False
@@ -394,8 +484,81 @@ async def write(store, reader, per_signal, *, limit=None):
                     failed = 0
                     await asyncio.to_thread(save, store, row)
                     done += 1
-            if stopped:
-                return done
+            if stopped or past(deadline):
+                return done, True
             if failed >= FAILED_IN_A_ROW:
                 raise PracticeFailed(f"{type(last).__name__}: {last}") from last
-    return done
+    return done, False
+
+
+async def write_contrast(store, reader, todo, deadline):
+    """Each lesson's contrast scenes (Config.practice_contrast): everyday
+    messages to an assistant with no system prompt where the lesson has
+    nothing to do with a good answer, and the served model's own answer to
+    each, without any note. Trained along that answer, they keep the base's
+    behaviour where the lesson does not belong. (written, stopped early)."""
+    from .checks import plain_answer
+
+    done = 0
+    for signal, numbers in todo:
+        if past(deadline):
+            return done, True
+        try:
+            texts = await contrast_messages(reader, signal, len(numbers))
+        except Stopped:
+            return done, True
+        except Exception as exc:  # noqa: BLE001 - contrast is optional; the lesson still trains
+            logger.warning("contrast_failed %s: %s: %s", signal["id"], type(exc).__name__, exc)
+            continue
+
+        async def one(n, text, signal=signal):
+            row = {
+                "id": f"{signal['id']}#c{n}",
+                "signal_id": signal["id"],
+                "signal": {k: signal.get(k) for k in ("type", "source", "lesson", "generality", "session", "from")},
+                "contrast": True,
+                "variant": n,
+                "scene": {"request": text},
+                "teacher_note": "",
+                "messages": [{"role": "user", "content": text}] if text else [],
+                "tools": [],
+                "checks": {},
+                "drop": None if text else "built",
+                "why": {},
+            }
+            if text:
+                answer = await plain_answer(reader, row["messages"])
+                if answer:
+                    row["teacher_answer"] = answer
+                else:
+                    row["drop"] = "changes"
+            return row
+
+        padded = texts + [""] * (len(numbers) - len(texts))
+        for start in range(0, len(numbers), AT_ONCE):
+            try:
+                rows = await asyncio.gather(
+                    *(one(n, t) for n, t in zip(numbers[start : start + AT_ONCE], padded[start : start + AT_ONCE], strict=True))
+                )
+            except Stopped:
+                return done, True
+            for row in rows:
+                await asyncio.to_thread(save, store, row)
+                done += 1
+            if past(deadline):
+                return done, True
+    return done, False
+
+
+async def contrast_messages(reader, signal, count):
+    """`count` everyday messages where the signal's lesson does not apply."""
+    guide = timeline.clip(signal.get("text") or "", 400).strip()
+    prompt = P.CONTRAST.format(lesson=signal["lesson"], feedback=guide or signal["lesson"], count=count)
+    got = await reader.ask(prompt, P.LIKE_SCHEMA, "dream", temperature=0.8, max_tokens=300 + 150 * count)
+    out, seen = [], set()
+    for text in got.get("messages") or []:
+        text = text.strip() if isinstance(text, str) else ""
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            out.append(text)
+    return out[:count]

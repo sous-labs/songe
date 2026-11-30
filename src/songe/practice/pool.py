@@ -57,10 +57,14 @@ def practice_steps(store, split="train"):
     extra = set(store.get(EXTRA_HELD_OUT) or [])
     out_scenes = set(store.get(EXTRA_HELD_OUT_SCENES) or [])
     waiting = not_admitted(store) if rows else set()
-    steps = []
+    steps, contrast = [], []
     for rowid, payload, tools in rows:
         row = json.loads(payload)
         if not row.get("messages"):
+            continue
+        if row.get("contrast"):
+            if split == "train":
+                contrast.append((rowid, row, tools))
             continue
         if (held_out(row["signal_id"], extra) or row["id"] in out_scenes) != (split == "held_out"):
             continue
@@ -82,6 +86,31 @@ def practice_steps(store, split="train"):
                 "context": row["messages"],
                 "tools": row.get("tools") or [],
                 "hindsight": [{"role": "user", "content": row["teacher_note"]}],
+                "action": {},
+                "source_id": rowid,
+                "observed_id": 0,
+                "env_fingerprint": tools_digest(tools, row.get("tools")),
+            }
+        )
+    # Contrast scenes train beside their lesson's scenes, never alone: no
+    # note (the teacher is the base as it is), along the base's own answer.
+    training = {s["signal_id"] for s in steps}
+    for rowid, row, tools in contrast:
+        if row["signal_id"] not in training:
+            continue
+        steps.append(
+            {
+                "id": "practice:" + row["id"],
+                "conversation": "contrast:" + row["signal_id"],
+                "split": split,
+                "practice": True,
+                "contrast": True,
+                # Its own unit in sample_weights: as much as one lesson.
+                "signal_id": "contrast:" + row["signal_id"],
+                "teacher_answer": row.get("teacher_answer"),
+                "context": row["messages"],
+                "tools": [],
+                "hindsight": [],
                 "action": {},
                 "source_id": rowid,
                 "observed_id": 0,
@@ -122,13 +151,15 @@ def stays_note(store):
     answer (an agent's) do not count."""
     with store.connect() as db:
         rows = db.execute(
-            "SELECT json_extract(payload,'$.signal_id'), json_extract(payload,'$.teacher_answer.content')"
-            " FROM practice WHERE model_id=? AND kept=1",
+            "SELECT json_extract(payload,'$.signal_id'), json_extract(payload,'$.teacher_answer.content'),"
+            " json_extract(payload,'$.contrast') FROM practice WHERE model_id=? AND kept=1",
             (store.model_id,),
         ).fetchall()
-    words = {}
-    for signal, text in rows:
-        if isinstance(text, str) and text.strip():
+    words, contrasted = {}, set()
+    for signal, text, contrast in rows:
+        if contrast:
+            contrasted.add(signal)
+        elif isinstance(text, str) and text.strip():
             words.setdefault(signal, []).append(len(text.split()))
     if not words:
         return set()
@@ -138,6 +169,9 @@ def stays_note(store):
     out = set()
     for signal in words:
         lesson = next((n for n in notes if signal in n), {signal})
+        if lesson & contrasted:
+            # Its contrast scenes teach where the short form does not belong.
+            continue
         lengths = sorted(n for s in lesson for n in words.get(s, []))
         if len(lengths) >= SHORT_ANSWERS_SEEN and lengths[len(lengths) // 2] < SHORT_ANSWER_WORDS:
             out |= lesson
@@ -145,20 +179,27 @@ def stays_note(store):
 
 
 def practice_revisions(store):
-    """{step id: revision} of every kept scene practice_steps returns (both
-    splits), read by SQLite: no scene is decoded. Like there, the scenes of
-    a lesson that may not be learned now are left out: measuring records the
-    scenes it measured, and counting more here asked for a new measurement
-    after every one (live: 87 minutes of measuring, no training)."""
+    """Revisions of both practice splits, using exactly practice_steps' rows.
+
+    Contrast belongs only to a lesson with a training scene. Counting the
+    unused contrast of a held-out lesson made every completed measurement
+    look stale, so the scheduler measured again instead of training.
+    """
     with store.connect() as db:
         rows = db.execute(
-            "SELECT id, rowid, json_extract(payload,'$.signal_id') FROM practice"
+            "SELECT id, rowid, json_extract(payload,'$.signal_id'),"
+            " json_extract(payload,'$.contrast') FROM practice"
             " WHERE model_id=? AND kept=1"
             " AND COALESCE(json_array_length(payload,'$.messages'), 0) > 0",
             (store.model_id,),
         ).fetchall()
     waiting = not_admitted(store) if rows else set()
-    return {"practice:" + scene: rowid for scene, rowid, signal in rows if signal not in waiting}
+    extra = set(store.get(EXTRA_HELD_OUT) or [])
+    scenes = set(store.get(EXTRA_HELD_OUT_SCENES) or [])
+    training = {signal for scene, _, signal, contrast in rows
+                if not contrast and signal not in waiting and not held_out(signal, extra) and scene not in scenes}
+    return {"practice:" + scene: rowid for scene, rowid, signal, contrast in rows
+            if signal not in waiting and (not contrast or signal in training)}
 
 
 MOMENTS_PER_CONVERSATION = 3  # judged.PER_UNIT: a conversation's test moments
@@ -244,7 +285,7 @@ def held_out_lessons(store):
     with store.connect() as db:
         rows = db.execute(
             "SELECT json_extract(payload,'$.signal_id') FROM practice"
-            " WHERE model_id=? AND kept=1"
+            " WHERE model_id=? AND kept=1 AND json_extract(payload,'$.contrast') IS NULL"
             " AND COALESCE(json_array_length(payload,'$.messages'), 0) > 0",
             (store.model_id,),
         ).fetchall()
@@ -294,7 +335,7 @@ def ensure_note_heldout(store):
     with store.connect() as db:
         rows = db.execute(
             "SELECT json_extract(payload,'$.signal_id'), json_extract(payload,'$.id') FROM practice"
-            " WHERE model_id=? AND kept=1"
+            " WHERE model_id=? AND kept=1 AND json_extract(payload,'$.contrast') IS NULL"
             " AND COALESCE(json_array_length(payload,'$.messages'), 0) > 0 ORDER BY rowid",
             (store.model_id,),
         ).fetchall()

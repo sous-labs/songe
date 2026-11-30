@@ -151,6 +151,20 @@ Write {count} new messages the same user might send in other conversations. Each
 
 Answer with JSON only: {{"messages": ["...", "..."]}}"""
 
+# A contrast scene's message (store.write_contrast): somewhere the lesson must
+# not reach. The persona runs' notes did reach there: "Use three lines per
+# mail" cut general answers from 423 words to 33, a casual "short pls" said
+# about one answer shrank roleplay replies from 228 words to 50.
+CONTRAST = """A user gave an assistant this feedback once:
+{feedback}
+
+What the assistant took from it:
+{lesson}
+
+Write {count} messages someone might send a general assistant where this feedback has nothing to do with a good answer: everyday questions and tasks of other kinds (explaining something, how to do something, advice, a fact, a piece of writing), each worded as people really type, complete on its own, different from each other. Do not mention the feedback.
+
+Answer with JSON only: {{"messages": ["...", "..."]}}"""
+
 LIKE_SCHEMA = {
     "type": "object",
     "properties": {"messages": {"type": "array", "items": {"type": "string"}}},

@@ -61,6 +61,21 @@ class Config:
     # answer of the writer holds 24 new messages; asked for 48 it repeats
     # itself or runs out of room.
     practice_per_signal: int = 24
+    # A lesson whose scenes are mostly dropped gets more, practice_per_signal
+    # at a time, until practice_kept are kept or practice_written_max are
+    # written. Persona runs (Qwen3.8-27B, real mail, notes and roleplay
+    # chats) kept 2 of 21 scenes; a Dream then trained one step and the
+    # check found nothing changed.
+    practice_kept: int = 16
+    practice_written_max: int = 48
+    # Contrast scenes per lesson: everyday messages to an assistant with no
+    # system prompt, where the lesson has nothing to do with a good answer,
+    # trained toward the base model's own answer with no note. They keep a
+    # lesson in its place ("three lines per mail" must not shorten a general
+    # answer). A short-form lesson trains only with them (pool.stays_note).
+    practice_contrast: int = 8
+    # Most a Deep Dream spends writing practice; the rest waits for the next.
+    practice_seconds: float = 3600.0
     # Quick Dream (quick.py): lessons in the prompt, at most this many; it
     # runs after this much quiet (not every pause) and reads the newest
     # unread conversations for at most this long, leaving the rest to Deep.
@@ -347,6 +362,8 @@ class Config:
             "min_heldout",
             "min_drift",
             "practice_per_signal",
+            "practice_kept",
+            "practice_written_max",
             "prompt_lessons",
             "quick_min_sessions",
             "quick_quiet_seconds",
