@@ -595,3 +595,67 @@ def test_service_restarts_itself_onto_upgraded_code(config, store, monkeypatch):
     assert not scheduler.upgraded()  # nor between an agent's tool calls
     scheduler.last_traffic -= 1000
     assert scheduler.upgraded()
+
+
+async def test_a_wait_for_memory_stays_open_across_ticks(config, store, monkeypatch, caplog):
+    """Live (Qwen3-4B, memory short): each 5 s tick first set "Will sleep when
+    idle" (the general checks passed), then the wait for memory again, so the
+    wait ended and restarted every tick: 383 log lines in 16 min. The wait
+    now stays open while memory is short, numbers changing included, and
+    ends once training fits."""
+    import logging
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from songe import schedule
+    from songe.artifacts import storage
+    from songe.memory import Snapshot
+    from songe.sleep import calibration_state, sizing
+
+    gb = 10**9
+    config.upstream = "llamacpp"
+    config.server_owned = True
+    config.calibration_available = True
+    store.set("calibration", {"rows": [{"sequence": 256, "host_peak_bytes": 9 * gb}]})
+    store.set("requested_sleep", True)
+
+    class Watched(Scheduler):
+        seen = []
+
+        @property
+        def reason(self):
+            return Scheduler.reason.fget(self)
+
+        @reason.setter
+        def reason(self, value):
+            self.seen.append(value)
+            Scheduler.reason.fset(self, value)
+
+    parked = AsyncMock(side_effect=RuntimeError("parking"))
+    upstream = SimpleNamespace(park=parked, loaded_bytes=AsyncMock(return_value=0))
+    scheduler = Watched(config, store, upstream, SimpleNamespace(name="darwin", keep_awake=lambda _pid: None))
+    monkeypatch.setattr(scheduler, "enough", AsyncMock(return_value=True))
+    monkeypatch.setattr(schedule, "probe", lambda _platform: good())
+    monkeypatch.setattr(schedule, "snapshot", lambda _platform: Snapshot(16 * gb, 6 * gb))
+    monkeypatch.setattr(calibration_state, "needs_growth", lambda *args: False)
+    monkeypatch.setattr(sizing, "choose_size", lambda *args: None)
+    monkeypatch.setattr(storage, "admit_storage", lambda *args, **kwargs: None)
+    free = iter(["6.1", "5.7", "7.3"])
+    monkeypatch.setattr(
+        scheduler, "memory_wait",
+        lambda *a, **k: f"Waiting for memory: smallest calibrated work does not fit · {next(free)} GB free, needs 9.5 GB",
+    )
+    scheduler.last_fit = None
+    caplog.set_level(logging.INFO, logger="songe")
+    for _ in range(3):
+        await scheduler.tick()
+    opened = next(i for i, r in enumerate(Watched.seen) if r.startswith("Waiting for memory"))
+    assert all(r.startswith("Waiting for memory") for r in Watched.seen[opened:]), Watched.seen
+    lines = [r.getMessage() for r in caplog.records if "memory_wait" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].startswith("memory_wait Waiting for memory")
+    # Memory frees up: the wait ends, once, as training goes on (to parking).
+    monkeypatch.setattr(scheduler, "memory_wait", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match="parking"):
+        await scheduler.tick()
+    lines = [r.getMessage() for r in caplog.records if "memory_wait" in r.getMessage()]
+    assert len(lines) == 2 and lines[1].startswith("memory_wait_over")

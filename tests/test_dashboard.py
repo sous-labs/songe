@@ -879,3 +879,58 @@ def test_the_dreams_practice_wait_says_how_many_test_moments_a_deep_dream_needs(
     monkeypatch.setattr(pool, "practice_steps", lambda scoped, split="train": [object()] * 6)
     monkeypatch.setattr(pool, "heldout_units", lambda scoped: 0)
     assert practice_wait(config, store, [{"id": "m"}]) == "collecting test moments · 0 of 1 needed to check updates"
+
+
+@pytest.mark.parametrize("train,held,said", [
+    (0, 0, "a Deep Dream needs 1 practice scene · 0 kept so far"),
+    (0, 1, "a Deep Dream needs 1 practice scene to train · 1 kept so far, held out for the check"),
+    (0, 2, "a Deep Dream needs 1 practice scene to train · 2 kept so far, both held out for the check"),
+    (0, 3, "a Deep Dream needs 1 practice scene to train · 3 kept so far, all held out for the check"),
+])
+def test_the_practice_wait_counts_scenes_kept_for_the_check(config, store, monkeypatch, train, held, said):
+    """Live (Qwen3-1.7B): 2 scenes kept, both of a held-out lesson, and the
+    status said "0 kept so far"."""
+    from songe.practice import pool
+    from songe.status import practice_wait
+
+    config.learning = "dreams"
+    kept = {"train": [object()] * train, "held_out": [object()] * held}
+    monkeypatch.setattr(pool, "practice_steps", lambda scoped, split="train": kept[split])
+    assert practice_wait(config, store, [{"id": "m"}]) == said
+
+
+def test_the_practice_wait_counts_real_held_out_scenes(config, store):
+    """The same, through the practice table: a kept scene of a lesson held out
+    by its signal id is counted, as held out."""
+    from songe.practice import pool
+    from songe.status import practice_wait
+
+    config.learning = "dreams"
+    scoped = store.scoped("m")
+    signal = next(f"sig{i}" for i in range(100) if pool.held_out(f"sig{i}"))
+    with scoped.connect() as db:
+        db.execute(
+            "INSERT INTO practice(id, model_id, signal_id, kept, created, payload) VALUES ('s1', 'm', ?, 1, 0, ?)",
+            (signal, json.dumps({"id": "s1", "signal_id": signal, "teacher_note": "n", "messages": [{"role": "user", "content": "x"}]})),
+        )
+    assert practice_wait(config, store, [{"id": "m"}]).endswith("1 kept so far, held out for the check")
+
+
+def test_a_deep_dream_writing_its_reading_into_the_prompt_is_still_reading(config, store):
+    """Live (Qwen3-1.7B): a pressed Deep Dream, waiting with no scene to
+    train, read and then wrote the prompt lessons (activity stage "prompt");
+    the learning section failed with ValueError (cycle_record_failed)."""
+    from songe.cycle import model_learning
+
+    config.learning = "dreams"
+    current = model_learning(config, store, "m", {"stage": "prompt", "kind": "deep"})["current"]
+    assert current["stage"] == "read"
+    assert [s["state"] for s in current["stages"]] == ["now", "ahead", "ahead", "ahead", "ahead"]
+
+
+def test_an_unknown_stage_shows_as_the_first_rather_than_failing(config, store):
+    from songe.cycle import model_learning, stages
+
+    assert stages("someday", "running")[0]["state"] == "now"
+    current = model_learning(config, store, "m", {"stage": "someday", "kind": "deep"})["current"]
+    assert current["stage"] == "read"

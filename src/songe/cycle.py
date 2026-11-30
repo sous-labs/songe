@@ -12,6 +12,7 @@ import re
 
 SIGNAL_TYPES = ("correction", "retry", "approval", "tool_error", "failed_result", "outcome")
 STAGES = ("read", "practice", "train", "check", "result")
+READING_STEPS = {"prompt": "read"}
 # The checks that decide, in order: better on held-out moments; not broken
 # where it already did right (the drift set once it can decide, else the
 # general questions; only the one that gated is shown); answers healthy.
@@ -443,7 +444,9 @@ def stages(current, state, *, read=None, practice=None, train=None, check=None):
         },
         "check": check,
     }
-    at = STAGES.index(current)
+    # A stage this view does not know (a new step named by the scheduler)
+    # shows as the first one rather than failing the whole learning section.
+    at = STAGES.index(current) if current in STAGES else 0
     out = []
     for i, key in enumerate(STAGES):
         if state == "done" or i < at:
@@ -535,7 +538,13 @@ def upcoming(config, store, model, activity, *, every=False):
     """Reading or practice in progress before a night exists."""
     read = read_summary(store)
     practice = practice_summary(store, every)
+    # Reading's own steps, by the stage they belong to: "prompt" is writing
+    # what was read into the prompt (schedule.read_sessions), still Reading.
+    # Live (Qwen3-1.7B): a pressed Deep Dream's "prompt" step failed the
+    # dashboard's learning section with ValueError.
     stage = activity.get("stage", "read")
+    stage = READING_STEPS.get(stage, stage)
+    stage = stage if stage in STAGES else "read"
     with store.connect() as db:
         last = db.execute("SELECT MAX(id) FROM nights").fetchone()[0] or 0
     return {

@@ -415,14 +415,26 @@ def memory_waiting(reason):
     return "memory" in text and any(w in text for w in ("wait", "held", "paus"))
 
 
+def memory_wait_kind(reason):
+    """A memory wait without its numbers: "6.1 GB free" becoming "5.7 GB
+    free" is the same wait."""
+    return re.sub(r"\d+(\.\d+)?", "#", reason or "")
+
+
 def note_memory_wait(scheduler, reason):
     """songe.log gets one line when a wait for memory starts and one when it
-    ends, with its length; the status text alone left no trace of them."""
+    ends, with its length; the status text alone left no trace of them. A
+    wait that changes what it waits for gets a line; new numbers do not."""
     since = scheduler.__dict__.get("_memory_wait_since")
     if memory_waiting(reason) and since is None:
         scheduler.__dict__["_memory_wait_since"] = time.monotonic()
+        scheduler.__dict__["_memory_wait_kind"] = memory_wait_kind(reason)
         logger.info("memory_wait %s", reason)
-    elif not memory_waiting(reason) and since is not None:
+    elif memory_waiting(reason):
+        if memory_wait_kind(reason) != scheduler.__dict__.get("_memory_wait_kind"):
+            scheduler.__dict__["_memory_wait_kind"] = memory_wait_kind(reason)
+            logger.info("memory_wait_changed %s", reason)
+    elif since is not None:
         scheduler.__dict__["_memory_wait_since"] = None
         minutes = (time.monotonic() - since) / 60
         logger.info("memory_wait_over after %.1f min: %s", minutes, reason)
@@ -1112,7 +1124,7 @@ class Scheduler:
             or growing
         )
         needs_sizing = not upgrade_calibration and not exporting
-        self.reason = reason(
+        gate = reason(
             replace(self.config, calibration_available=True)
             if not needs_sizing
             else self.config,
@@ -1126,8 +1138,15 @@ class Scheduler:
             adaptive=measured or not needs_sizing,
             expected_seconds=seconds,
         )
+        # Passing these checks says nothing yet about memory for training,
+        # checked below: an open wait for memory stays the reason until that
+        # check ends it. Live (Qwen3-4B, memory short): the status went "Will
+        # sleep when idle" and back to the wait on every 5 s tick, 383 log
+        # lines in 16 min.
+        if gate != "Will sleep when idle" or not memory_waiting(self.reason):
+            self.reason = gate
         if (
-            self.reason != "Will sleep when idle"
+            gate != "Will sleep when idle"
             or any(self.in_flight.values())
             or self.state == "ready"
         ):
@@ -1215,6 +1234,8 @@ class Scheduler:
                         if self.last_fit:
                             self.note_fit_wait(*self.last_fit)
                         return
+                if memory_waiting(self.reason):
+                    self.reason = gate  # it fits now: the wait is over
                 if unloads:
                     wait = park_wait(
                         gap_history(
@@ -3181,7 +3202,17 @@ class ModelScheduler(Scheduler):
                 if loaded is not None and identifier not in loaded:
                     continue  # Waits for its own model (code model_server).
                 per_signal = self.config_for(row["id"]).practice_per_signal
-                unread = await asyncio.to_thread(reading.pending, learner, 1)
+                waiting = await asyncio.to_thread(reading.pending, learner)
+                # A conversation whose answers could not be read stays unread
+                # (reading.read) and is not cached: asked again on every tick
+                # it set off a read of its own, for the same unreadable answer.
+                # Live (Qwen3-1.7B, a pressed Deep Dream waiting): one call
+                # every 6 s for 32 min. Read again when it grows, when another
+                # conversation is read, or by another version of the model.
+                known, unreadable = self.__dict__.setdefault("unreadable", {}).get(row["id"], (None, set()))
+                if known != identifier:
+                    unreadable = set()
+                unread = [(s, ids) for s, ids in waiting if (s, max(ids)) not in unreadable]
                 # No practice a quantized base could never train on (#257):
                 # it failed at calibration after it. A press says why.
                 untrainable = practice and bool(
@@ -3216,7 +3247,7 @@ class ModelScheduler(Scheduler):
                     "kind": "quick" if quick else "deep" if practice else "read",
                     # For the Quick view: conversations read of those waiting,
                     # within the reading budget, and the measured pace.
-                    "total": len(await asyncio.to_thread(reading.pending, learner)),
+                    "total": len(waiting),
                     "done": 0,
                     "budget": seconds,
                     "read_seconds": 0.0,
@@ -3229,6 +3260,7 @@ class ModelScheduler(Scheduler):
                 async def read_then_write(
                     learner=learner, reader=reader, per_signal=per_signal,
                     activity=activity, model=row["id"], untrainable=untrainable,
+                    identifier=identifier, waiting=waiting, unreadable=unreadable,
                 ):
                     last = [time.monotonic()]
 
@@ -3255,6 +3287,10 @@ class ModelScheduler(Scheduler):
                         learner, reader, newest=True, seconds=seconds,
                         on_session=counted, on_start=starting,
                     )
+                    failed = set(getattr(reader, "failed_sessions", None) or [])
+                    still = {(s, max(ids)) for s, ids in await asyncio.to_thread(reading.pending, learner)}
+                    self.unreadable[model] = (identifier, still & (
+                        unreadable | {(s, max(ids)) for s, ids in waiting if s in failed}))
                     activity["stage"] = "prompt"
                     reader.log_stats("read")
                     if read:

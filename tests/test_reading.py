@@ -2887,3 +2887,50 @@ def test_a_user_who_says_the_same_thing_twice_said_it_twice():
     said = [it["content"] for it in timeline.build(kept) if it["kind"] == "user"]
     assert said.count("Make the test pass") == 1 and said.count("Try again.") == 1
 
+
+
+async def test_an_unreadable_conversation_is_not_read_again_until_something_changes(config, store, monkeypatch):
+    """A conversation with an answer that cannot be read stays unread and its
+    failed answer is not cached; each tick read it again. Live (Qwen3-1.7B, a
+    pressed Deep Dream waiting): "reader_stats calls=1 cached=41" every 6 s
+    for 32 min, the same one question each time."""
+    config.learning = "dreams"
+    registry.migrate(config, store)
+    registry.observe(config, store, "learner")
+    registry.set_learning(store, "learner", "all")
+    record_session(store)
+    learner = store.scoped("learner")
+    monkeypatch.setitem(ANSWERS, "responsible", "no JSON here")
+    scheduler, asked = scheduler_for(config, store, monkeypatch, loaded=["learner"])
+    from songe.reading import client as reading_client
+
+    def server(request):
+        body = json.loads(request.content)
+        if "response_format" not in body:  # the off-schema answer asked again plainly
+            asked.append((body["model"], "plain"))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "still no JSON"}}]})
+        name = body["response_format"]["json_schema"]["name"]
+        asked.append((body["model"], name))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(ANSWERS[name])}}]})
+
+    monkeypatch.setattr(
+        reading_client.httpx, "AsyncClient",
+        lambda **k: REAL_CLIENT(transport=httpx.MockTransport(server), **k),
+    )
+    assert await scheduler.read_sessions() == 0
+    assert asked and len(reading.pending(learner)) == 1  # stays unread
+    asked.clear()
+    for _ in range(3):  # later ticks, nothing new
+        assert await scheduler.read_sessions() == 0
+        assert await scheduler.read_sessions(practice=True, only="learner") == 0
+    assert asked == []
+    # A new conversation sets off a read again, and the unreadable one is
+    # tried again with it.
+    record_session(store, ask="fix the other failing test")
+    await scheduler.read_sessions()
+    assert ("learner", "responsible") in asked
+    # Read once more, the answer now readable: it is read.
+    monkeypatch.setitem(ANSWERS, "responsible", {"steps": [2], "reason": "it edited the wrong file"})
+    record_session(store, ask="and a third one")
+    await scheduler.read_sessions()
+    assert reading.pending(learner) == []

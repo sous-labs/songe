@@ -240,7 +240,16 @@ def practice_wait(config, store, supported):
         if len(kept) < min_train:
             # A waiting condition, not an activity: practice is written in a
             # Deep Dream, from what reading found.
-            return f"a Deep Dream needs {min_train} practice scene{'s' if min_train != 1 else ''} · {len(kept)} kept so far"
+            needs = f"a Deep Dream needs {min_train} practice scene{'s' if min_train != 1 else ''}"
+            held = len(practice_steps(scoped, split="held_out"))
+            if not held:
+                return f"{needs} · {len(kept)} kept so far"
+            # Scenes of a held-out lesson are kept for the check, never
+            # trained: counted apart. Live (Qwen3-1.7B): 2 scenes kept, both
+            # of a held-out lesson, and the line said "0 kept so far".
+            total = len(kept) + held
+            which = f"{held} " if held < total else {1: "", 2: "both "}.get(held, "all ")
+            return f"{needs} to train · {total} kept so far, {which}held out for the check"
         from .practice.pool import heldout_units, test_minimum
 
         held = heldout_units(scoped)  # real moments, filled by held-out practice

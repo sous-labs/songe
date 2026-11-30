@@ -601,13 +601,16 @@ def test_memory_waits_and_stops_are_lines_in_the_log(config, store, caplog):
 
     caplog.set_level(logging.INFO, logger="songe")
     scheduler = Scheduler(config, store, None)
-    scheduler.reason = "Waiting for memory: smallest calibrated work does not fit"
-    scheduler.reason = "Waiting for memory: smallest calibrated work does not fit · 2"
+    scheduler.reason = "Waiting for memory: smallest calibrated work does not fit · 6.1 GB free"
+    # New numbers are the same wait (live: a line every 5 s); a new cause is a line.
+    scheduler.reason = "Waiting for memory: smallest calibrated work does not fit · 5.7 GB free"
+    scheduler.reason = "Waiting for memory: intact training samples deferred · 5.7 GB free"
     scheduler.reason = "Waiting for an idle gap"
     lines = [r.getMessage() for r in caplog.records if "memory_wait" in r.getMessage()]
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert lines[0].startswith("memory_wait Waiting for memory")
-    assert lines[1].startswith("memory_wait_over after 0.0 min")
+    assert lines[1].startswith("memory_wait_changed Waiting for memory: intact")
+    assert lines[2].startswith("memory_wait_over after 0.0 min")
     sample = memory.stopped_sample(
         memory.snapshot(platform(Memory(24 * GB, 7 * GB, psi=6.52))),
         "critical_pressure",
