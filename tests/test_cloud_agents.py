@@ -141,7 +141,7 @@ def test_a_chosen_model_is_passed(store, fakes):
 
 def test_codex_runs_read_only_ephemeral_in_a_temp_folder(store, fakes):
     settings, _ = turn_on(store, "codex", accept_codex_file_access=True, model="gpt-6.2-sol")
-    assert settings.budget_calls == 50  # about 22.5k tokens go in with each Codex call
+    assert settings.budget_calls == 20  # roughly 5k to 15k tokens go in with each Codex call
     reply = cloud.complete(store, [{"role": "user", "content": "Is it right?"}], purpose="sfd")
     assert reply.text == '{"follows": "yes"}'
     call = fakes()[-1]
@@ -155,6 +155,39 @@ def test_codex_runs_read_only_ephemeral_in_a_temp_folder(store, fakes):
     assert not Path(call["cwd"]).exists()
     row = ledger.calls(store)[-1]
     assert row["prompt_tokens"] == 22000 and row["completion_tokens"] == 39
+
+
+def test_codex_runs_without_its_tools_instructions_or_mcp_servers(store, fakes, tmp_path, monkeypatch):
+    """What Codex sends with every call, cut down (agents.LEAN): live, 22.4k
+    tokens for a one-word question, 4.6k with these overrides."""
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text('model = "x"\n[mcp_servers.node_repl]\ncommand = "node"\n'
+                                      '[mcp_servers.research-agent]\ncommand = "r"\n'
+                                      '[mcp_servers."odd.name"]\ncommand = "o"\n', encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    turn_on(store, "codex", accept_codex_file_access=True)
+    call = fakes()[-1]
+    argv = call["argv"]
+    overrides = [argv[i + 1] for i, a in enumerate(argv) if a == "-c"]
+    assert {"features.shell_tool=false", "features.apps=false", 'web_search="disabled"',
+            "skills.include_instructions=false"} <= set(overrides)
+    # Each MCP server of the user's Codex config off; a name a dotted key can't hold is left.
+    assert [o for o in overrides if o.startswith("mcp_servers.")] == [
+        "mcp_servers.node_repl.enabled=false", "mcp_servers.research-agent.enabled=false"]
+    # Songe's answer-directly instructions instead of Codex's own, in the call's folder.
+    instructions = next(o for o in overrides if o.startswith("model_instructions_file="))
+    assert Path(json.loads(instructions.split("=", 1)[1])).parent.resolve() == Path(call["cwd"]).resolve()
+    assert "instructions.md" in call["files"]
+    # No --disable: a feature name this Codex doesn't know would stop the run.
+    assert "--disable" not in argv and argv[-1] == "-"
+
+
+def test_a_codex_config_that_cant_be_read_turns_off_no_server(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert agents.codex_servers() == []
+    (tmp_path / "config.toml").write_text("not = [toml", encoding="utf-8")
+    assert agents.codex_servers() == []
 
 
 def test_codex_needs_its_own_acceptance(store, fakes):

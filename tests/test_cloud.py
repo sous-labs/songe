@@ -917,3 +917,26 @@ def test_judged_rows_keep_who_decided_through_the_journal(store, provider, plain
     asked = len(provider.chats)
     judged.judge(LocalJudge("yes"), journal, steps, {"m1": OLD}, {"m1": NEW}, "scale-1.0", lambda: None, store=store)
     assert len(provider.chats) == asked  # a resumed Dream pays once
+
+
+def test_an_api_judge_asks_one_answer_per_call(store, provider, plain_prompts):
+    """Billed per token: each answer its own request (the batching is for
+    agent CLIs, which pay per call: tests/test_judged_batch.py)."""
+    from songe.sleep import judged
+
+    class Journal(dict):
+        def load(self, name, default):
+            return self.get(name, default)
+
+        def unit(self, name, make):
+            if name not in self:
+                self[name] = make()
+            return self[name]
+
+    turn_on(store)
+    provider.requests.clear()
+    steps = [STEP | {"id": f"m{i}"} for i in range(3)]
+    rows = judged.judge(LocalJudge("yes"), Journal(), steps, dict.fromkeys(("m0", "m1", "m2"), OLD),
+                        dict.fromkeys(("m0", "m1", "m2"), NEW), "scale-1.0", lambda: None, store=store)
+    assert len(provider.chats) == 6 and all(r["judge"] == "cloud" for r in rows)
+    assert all("### Item" not in json.loads(r.content)["messages"][0]["content"] for r in provider.chats)

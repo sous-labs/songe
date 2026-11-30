@@ -988,9 +988,16 @@ def agent_disclaimer(provider):
     agent = _agent_name(provider)
     if not agent:
         return []
-    return [f"This uses your own {agent} login and its plan. Its terms on automated use and"
-            " on using its answers to train another model apply, and usage counts against"
-            " your plan's limits."]
+    lines = [f"This uses your own {agent} login and its plan. Its terms on automated use and"
+             " on using its answers to train another model apply, and usage counts against"
+             " your plan's limits."]
+    if provider == "codex":
+        # Live (2026-11-30, cut down by cloud/agents.LEAN): 4.7k tokens for a
+        # one-word question, 5.2k to 5.5k for 8 to 12 judged answers; up to
+        # about 17k for 12 of the longest.
+        lines.append("Each call uses roughly 5,000 to 15,000 tokens of your Codex plan, however"
+                     " short the question: Codex sends its own instructions every time.")
+    return lines
 
 
 def money(usd):

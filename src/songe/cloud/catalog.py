@@ -9,11 +9,15 @@ Last checked 2026-11-25.
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 # Coding-agent CLIs run with the user's own login (cloud/agents.py): the one
 # place their names, commands, login hints and default nightly calls live.
-# Codex's default is lower: about 22.5k tokens go in with every call (live,
-# 2026-11-30), against about 1k for Claude Code.
+# Codex's default is lower: even cut down (agents.LEAN) each call sends
+# several thousand tokens of its own (live, 2026-11-30: 4.6k for a one-word
+# question, 22.4k before), against about 1k for Claude Code. 20 still covers
+# a Dream: the judge asks up to 12 answers a call (sleep/judged.BATCH), so
+# 24 moments at two strengths take about 8 calls, beside one SFD call per
+# kept practice scene.
 AGENTS = {
     "claude-code": {"label": "Claude Code", "command": "claude", "login": "run `claude` then /login", "calls": 200},
-    "codex": {"label": "Codex", "command": "codex", "login": "run `codex login`", "calls": 50},
+    "codex": {"label": "Codex", "command": "codex", "login": "run `codex login`", "calls": 20},
 }
 AGENT_PROVIDERS = tuple(AGENTS)
 # API providers, then the agent CLIs.

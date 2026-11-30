@@ -16,6 +16,9 @@ environment Songe runs in and nothing added.
   turned off, and the read-only sandbox blocks writing and network access by
   commands, not reading (live: it read a canary file outside its folder).
   So Codex needs its own acceptance (songe.cloud, CODEX_FILE_ACCESS).
+  What it sends with every call is cut down by config overrides (LEAN):
+  live, a one-word question went in as 22.4k tokens of the user's plan, as
+  4.6k with them (codex-cli 0.172.0, 2026-11-30).
 
 Finding them: the Songe service runs under launchd (systemd) with a bare
 PATH, and these CLIs install in the user's own folders (~/.local/bin, brew,
@@ -36,6 +39,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 from .catalog import AGENTS
@@ -214,6 +218,35 @@ def flatten(messages) -> str:
     return "\n\n".join(out)
 
 
+# Codex config overrides for a call that needs no tools, each measured live
+# by the tokens a one-word question sent (codex-cli 0.172.0, 2026-11-30):
+# 22.4k as it comes; 14.7k without its optional tools (apps, plugins,
+# browser, computer use, image generation, sub-agents...); 11.6k without the
+# shell and web search; 7.5k with SYSTEM as its instructions instead of
+# Codex's own; 4.6k without the skills list and the permissions and
+# environment notes. `-c features.<name>=false`, not `--disable <name>`: a
+# name this version doesn't know is ignored, where --disable stops the run.
+LEAN_FEATURES = ("apps", "plugins", "remote_plugin", "browser_use", "browser_use_external", "in_app_browser",
+                 "computer_use", "image_generation", "view_image", "multi_agent", "goals", "skill_search",
+                 "tool_suggest", "sleep_tool", "shell_tool", "unified_exec")
+LEAN = ['web_search="disabled"', "include_permissions_instructions=false", "include_environment_context=false",
+        "skills.include_instructions=false", "skills.bundled.enabled=false"]
+INSTRUCTIONS = "instructions.md"  # SYSTEM, in the call's folder: Codex's model_instructions_file
+
+
+def codex_servers() -> list[str]:
+    """The MCP servers in the user's Codex config. Each is turned off for the
+    call (Claude Code: --strict-mcp-config): live, Codex read a canary file
+    with a configured node_repl server after its shell was off, and could
+    not with the servers off. A name a dotted -c key can't hold is left."""
+    home = Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
+    try:
+        servers = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("mcp_servers")
+    except (OSError, ValueError):
+        return []
+    return [n for n in servers if re.fullmatch(r"[A-Za-z0-9_-]+", n)] if isinstance(servers, dict) else []
+
+
 def command(provider: str, path: str, model: str, folder: Path) -> list[str]:
     if provider == "claude-code":
         cmd = [path, "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
@@ -222,6 +255,10 @@ def command(provider: str, path: str, model: str, folder: Path) -> list[str]:
         return cmd + (["--model", model] if model else [])
     cmd = [path, "exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "-C", str(folder),
            "--json", "-o", str(folder / "answer.txt")]
+    lean = [*(f"features.{f}=false" for f in LEAN_FEATURES), *LEAN,
+            f"model_instructions_file={json.dumps(str(folder / INSTRUCTIONS))}",
+            *(f"mcp_servers.{n}.enabled=false" for n in codex_servers())]
+    cmd += [arg for value in lean for arg in ("-c", value)]
     return cmd + (["-m", model] if model else []) + ["-"]
 
 
@@ -302,6 +339,8 @@ def chat(provider: str, model: str, messages, *, timeout: float = TIMEOUT, path:
         raise _unsent(f"{name} is not installed · no `{executable}` found")
     folder = Path(tempfile.mkdtemp(prefix="songe-cloud-"))
     try:
+        if provider == "codex":
+            (folder / INSTRUCTIONS).write_text(SYSTEM, encoding="utf-8")
         try:
             done = subprocess.run(command(provider, path, model, folder), input=flatten(messages),
                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
