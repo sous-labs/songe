@@ -541,6 +541,8 @@ class Backend:
                 # teacher's own answer the largest terms are the lesson itself.
                 clip=0.0 if forced else config.vocab_clip,
             )
+            if not step.get("hindsight"):
+                value = value * config.retention_weight
             if not targeted:
                 return value
             # Along the teacher's own answer the answer itself is a target too

@@ -1,4 +1,5 @@
 import json
+import math
 import tomllib
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, fields
@@ -165,6 +166,9 @@ class Config:
     # prompts and lost content against the base model on 75 (base against
     # itself: 27 to 37); with the target 106 and 54, drift 0.025.
     forced_target_loss: bool = True
+    # Distillation toward the frozen base on contrast/rehearsal states.
+    # Hindsight lessons and the forced answer's CE keep their own weight.
+    retention_weight: float = 1.0
     beta: float = 0.5
     teacher_top_k: int = 0
     token_chunk: int = 32
@@ -344,6 +348,8 @@ class Config:
         if (
             self.loss not in {"forward_kl", "reverse_kl", "jsd"}
             or not 0 < self.beta < 1
+            or not math.isfinite(self.retention_weight)
+            or self.retention_weight <= 0
         ):
             raise ValueError("Invalid distillation objective")
         if not 0 < self.memory_fraction <= 1:
@@ -452,7 +458,7 @@ TRAINING_KEYS = (
     "model", "model_ref", "base_identifier", "public_model", "artifact_kind",
     "backend", "torch_options", "force_cpu_training", "learning",
     "rank", "lora_scale", "learning_rate", "accumulation", "passes", "loss", "vocab_clip",
-    "forced_target_loss", "forced_tokens",
+    "forced_target_loss", "forced_tokens", "retention_weight",
     "beta", "teacher_top_k", "max_sequence", "response_tokens",
     "hindsight_tokens", "teacher_chunk", "token_chunk",
     "anchor_fraction", "replay_fraction",
@@ -483,4 +489,9 @@ def training_fingerprint(config):
     context limits change while it runs and must not discard it."""
     from .steps import digest
 
-    return digest({k: getattr(config, k) for k in TRAINING_KEYS})
+    settings = {k: getattr(config, k) for k in TRAINING_KEYS}
+    # The neutral default leaves the previous objective unchanged. Keep its
+    # signature so adding this option does not discard an interrupted night.
+    if config.retention_weight == 1.0:
+        settings.pop("retention_weight", None)
+    return digest(settings)

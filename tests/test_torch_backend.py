@@ -777,6 +777,33 @@ def test_the_teachers_answer_is_also_a_target_beside_the_divergence(backend, ste
     assert backend.train_step(step, seed=3)[0] == pytest.approx(plain)
 
 
+@pytest.mark.parametrize("forced", [False, True])
+@pytest.mark.parametrize("hindsight", [False, True])
+def test_retention_weight_scales_only_frozen_base_kl(backend, step, monkeypatch, forced, hindsight):
+    # Once an adapter has moved, preserving the base must carry a real
+    # gradient, including on forced contrast answers. Their CE stays fixed.
+    with torch.no_grad():
+        for name, parameter in backend.model.named_parameters():
+            if "lora_B" in name:
+                parameter.fill_(0.07)
+    sample = step if hindsight else step | {"hindsight": []}
+    if forced:
+        sample = sample | {"teacher_answer": {"content": "correct Answer", "finished": True}}
+    monkeypatch.setattr(backend, "sample", lambda *a, **kw: ([7, 8, 9], "", None))
+    backend.config.retention_weight = 1.0
+    backend.config.forced_target_loss = False
+    kl, kl_grads, _ = backend.train_step(sample)
+    assert kl > 1e-8
+    backend.config.forced_target_loss = True
+    ordinary, ordinary_grads, _ = backend.train_step(sample)
+    backend.config.retention_weight = 4.0
+    retained, retained_grads, _ = backend.train_step(sample)
+    extra = 0 if hindsight else 3
+    assert retained == pytest.approx(ordinary + extra * kl, rel=2e-5, abs=1e-7)
+    for name, gradient in ordinary_grads.items():
+        torch.testing.assert_close(retained_grads[name], gradient + extra * kl_grads[name], atol=3e-7, rtol=5e-4)
+
+
 def test_a_long_teachers_answer_is_trained_past_response_tokens(backend, step):
     """An answer longer than a rollout (an email's sign-off, an answer after
     reasoning) is trained up to forced_tokens, not cut at response_tokens."""

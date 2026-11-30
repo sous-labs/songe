@@ -423,8 +423,9 @@ def test_memory_sized_interruption_keeps_cycle_resumable(cycle, config, store):
     assert len(store.nights()) == 1
 
 
+@pytest.mark.parametrize("retention", [1.0, 4.0])
 def test_worker_saves_resolved_training_settings_at_cycle_start(
-    cycle, config, store, monkeypatch
+    cycle, config, store, monkeypatch, retention
 ):
     import sys
 
@@ -435,6 +436,7 @@ def test_worker_saves_resolved_training_settings_at_cycle_start(
 
     backend, _ = cycle
     config.learning_rate = 6e-5
+    config.retention_weight = retention
     config.save(store.root)
     path = store.root / "config.toml"
     installation = "".join(
@@ -466,9 +468,13 @@ def test_worker_saves_resolved_training_settings_at_cycle_start(
     assert saved["vocab_clip"] == {"value": Config().vocab_clip, "source": "default"}
     assert saved["max_sequence"]["value"] == config.max_sequence
     assert set(saved) == set(TRAINING_KEYS)
-    assert digest({key: item["value"] for key, item in saved.items()}) == record[
-        "configuration"
-    ]
+    assert saved["retention_weight"]["value"] == retention
+    policy = {key: item["value"] for key, item in saved.items()}
+    if retention == 1.0:
+        # Neutral retention is still shown, but retains the old resumable
+        # signature from before the option existed.
+        policy.pop("retention_weight")
+    assert digest(policy) == record["configuration"]
 
     # Same effective policy, different source and a smaller slice.
     path.write_text(

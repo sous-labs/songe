@@ -1030,6 +1030,8 @@ class TorchBackend:
                     # teacher's own answer the largest terms are the lesson itself.
                     clip=0.0 if forced else config.vocab_clip,
                 )
+                if not step.get("hindsight"):
+                    value = value * config.retention_weight
                 if target is None:
                     return value
                 # Along the teacher's own answer the answer itself is a target
