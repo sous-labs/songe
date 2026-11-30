@@ -232,7 +232,7 @@ class Reader:
         return answer
 
 
-    async def reply(self, messages, *, max_tokens, temperature=0, think=None):
+    async def reply(self, messages, *, max_tokens, temperature=0, think=None, tools=None):
         """The served model's own next message in a conversation, asked the
         way its users ask: no schema and none of the reasoning switches the
         reader's questions set. think=False sets those switches, for a server
@@ -247,6 +247,8 @@ class Reader:
             "max_tokens": max_tokens,
             "stream": False,
         }
+        if tools:
+            body["tools"] = tools
         if think is False:
             body["reasoning_effort"] = "none"
             if self.template_switch:
@@ -263,7 +265,7 @@ class Reader:
         content = content if isinstance(content, str) else ""
         return {
             "content": content,
-            "finished": choice.get("finish_reason") == "stop",
+            "finished": choice.get("finish_reason") in {"stop", "tool_calls"},
             # Reasoning in its own field (servers name it either way) or
             # left in the text.
             "reasoned": "<think>" in content
@@ -271,7 +273,12 @@ class Reader:
                 isinstance(message.get(k), str) and message[k].strip()
                 for k in ("reasoning_content", "reasoning")
             ),
+            **({"tool_calls": message.get("tool_calls") or []} if tools else {}),
         }
+
+    async def reply_action(self, messages, *, tools, **how):
+        """Generate one action with the recorded schemas; never execute it."""
+        return await self.reply(messages, tools=tools, **how)
 
     async def send(self, payload):
         """One request to the model server. A request vLLM refuses for

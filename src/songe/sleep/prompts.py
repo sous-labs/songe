@@ -90,7 +90,7 @@ def served_switches(store, recent=20):
     return {"enable_thinking": False} if answers and not with_reasoning else {}
 
 
-def render(tokenizer, messages, tools, **template):
+def render(tokenizer, messages, tools, *, add_generation_prompt=True, **template):
     """The chat template's tokens; `template` passes extra template switches
     (enable_thinking=False for a short judge's answer; templates ignore
     switches they do not know). The switches of the user's server (SERVED)
@@ -102,7 +102,7 @@ def render(tokenizer, messages, tools, **template):
             tools=tools or None,
             tokenize=True,
             return_dict=False,
-            add_generation_prompt=True,
+            add_generation_prompt=add_generation_prompt,
             **template,
         )
     except Exception as exc:
@@ -211,7 +211,7 @@ def practice_aside(note, tools=False):
     }
 
 
-def edit_aside(note, draft):
+def edit_aside(note, draft, *, tools=False):
     """The teacher's extra message on a plain chat's scene when its own reply
     without the note is known: that reply, changed only where the note asks.
 
@@ -221,27 +221,28 @@ def edit_aside(note, draft):
     iPhone released?" -> "2007-06-29"), uv 76 of 197, "Yes, chef" 65 of 157.
     Trained toward such answers the adapter answered "When did the Titanic
     sink?" with the date alone. Asked to edit its own reply: 87, 194, 159."""
+    action = "action" if tools else "reply"
     return {
         "role": "user",
         "content": "(Not part of the conversation. A note from an earlier session"
         " with this user, shown only to you:\n"
         + note
-        + "\nHere is the reply you wrote before reading the note:\n<reply>\n"
+        + f"\nHere is the {action} you wrote before reading the note:\n<reply>\n"
         + draft
-        + "\n</reply>\nNow write the reply to the message above again so that it"
+        + f"\n</reply>\nNow write the {action} to the message above again so that it"
         " follows the note where it applies. Change only what the note is about;"
-        " keep everything else of your reply, the same content and about the same"
+        f" keep everything else of your {action}, the same content and about the same"
         " length. Do not mention the note.)",
     }
 
 
-def practice_messages(scene, note, *, merged=False, draft=None):
+def practice_messages(scene, note, *, merged=False, draft=None, tools=False):
     """A practice scene as its teacher is asked it: the scene, then the note
     as an aside (with draft: the reply to edit, edit_aside). merged: for a
     chat template that takes no second user message in a row, the aside goes
     at the end of the last user message (as paired_prompts does when
     rendering fails)."""
-    aside = edit_aside(note, draft) if draft else practice_aside(note)
+    aside = edit_aside(note, draft, tools=tools) if draft else practice_aside(note, tools=tools)
     if not merged:
         return [*scene, aside]
     messages = copy.deepcopy(scene)
@@ -252,17 +253,9 @@ def practice_messages(scene, note, *, merged=False, draft=None):
     return messages
 
 
-def paired_prompts(
-    tokenizer,
-    step,
-    config,
-    hindsight=True,
-    *,
-    check_length=False,
-):
-    """Student: the exact context c. Teacher: the same c plus hindsight (DESIGN 3.3)."""
+def template_context(step):
+    """Decode logged tool arguments without changing the recorded context."""
     messages = copy.deepcopy(step["context"])
-    tools = step.get("tools", [])
     for message in messages:
         content = message.get("content")
         if isinstance(content, list):
@@ -279,6 +272,20 @@ def paired_prompts(
                     raise UnusableStep("Malformed logged tool arguments") from exc
     if not messages:
         raise UnusableStep("Empty context")
+    return messages
+
+
+def paired_prompts(
+    tokenizer,
+    step,
+    config,
+    hindsight=True,
+    *,
+    check_length=False,
+):
+    """Student: the exact context c. Teacher: the same c plus hindsight (DESIGN 3.3)."""
+    messages = template_context(step)
+    tools = step.get("tools", [])
     h = step.get("hindsight", []) if hindsight else []
     observations = (
         {
@@ -342,7 +349,7 @@ def turn_end(tokenizer, step):
         full = list(
             render(
                 tokenizer,
-                [*step["context"], {"role": "assistant", "content": MARK}],
+                [*template_context(step), {"role": "assistant", "content": MARK}],
                 step.get("tools", []),
             )
         )
@@ -364,6 +371,8 @@ def answer_tokens(tokenizer, step, config):
     template's end of turn when the answer was complete and fits. None for a
     step without one: a real step, an agent's scene, a scene from before."""
     answer = step.get("teacher_answer") or {}
+    if answer.get("tool_calls"):
+        return action_tokens(tokenizer, step, answer, config)
     text = answer.get("content")
     if not isinstance(text, str) or not text.strip():
         return None
@@ -376,6 +385,35 @@ def answer_tokens(tokenizer, step, config):
     return ids + ([end] if end is not None else [])
 
 
+def action_tokens(tokenizer, step, answer, config):
+    """A cached teacher action in the model's native tool-call template."""
+    action = {"role": "assistant", "content": answer.get("content") or "",
+              "tool_calls": copy.deepcopy(answer["tool_calls"])}
+    try:
+        for call in action["tool_calls"]:
+            function = call["function"]
+            if isinstance(function.get("arguments"), str):
+                function["arguments"] = json.loads(function["arguments"])
+        context = template_context(step)
+        before = list(render(tokenizer, context, step.get("tools", [])))
+        full = list(render(tokenizer, context + [action], step.get("tools", []), add_generation_prompt=False))
+        if full[:len(before)] == before:
+            ids = full[len(before):]
+        else:
+            a, b = tokenizer.decode(before), tokenizer.decode(full)
+            if not b.startswith(a):
+                return None
+            ids = list(tokenizer.encode(b[len(a):], add_special_tokens=False))
+    except (UnusableStep, ValueError, TypeError, KeyError):
+        return None
+    ends = set(ending_tokens(tokenizer, step))
+    for at, token in enumerate(ids):
+        if token in ends:
+            ids = ids[:at + bool(answer.get("finished"))]
+            break
+    return ids[:config.forced_tokens] or None
+
+
 def answer_header(tokenizer, step):
     """The tokens a chat template writes between the generation prompt and
     an answer's text, which the model itself samples: Inkling-2 opens its
@@ -384,11 +422,11 @@ def answer_header(tokenizer, step):
     prompt where the model never writes text. Empty when the template opens
     the turn in the generation prompt (most templates) or cannot be read."""
     try:
-        base = list(render(tokenizer, step["context"], step.get("tools", [])))
+        base = list(render(tokenizer, template_context(step), step.get("tools", [])))
         full = list(
             render(
                 tokenizer,
-                [*step["context"], {"role": "assistant", "content": MARK}],
+                [*template_context(step), {"role": "assistant", "content": MARK}],
                 step.get("tools", []),
             )
         )

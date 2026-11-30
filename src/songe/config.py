@@ -76,6 +76,9 @@ class Config:
     practice_contrast: int = 8
     # Most a Deep Dream spends writing practice; the rest waits for the next.
     practice_seconds: float = 3600.0
+    # Experimental: keep agent scenes only when the note improves their
+    # actual next action, and cache that action as the training target.
+    practice_agent_answers: bool = False
     # Quick Dream (quick.py): lessons in the prompt, at most this many; it
     # runs after this much quiet (not every pause) and reads the newest
     # unread conversations for at most this long, leaving the rest to Deep.

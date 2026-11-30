@@ -197,12 +197,18 @@ async def teacher_reply(reader, row, draft=None, **how):
 
     how = {"max_tokens": ANSWER_TOKENS} | how
     try:
-        return await reader.reply(practice_messages(row["messages"], row["teacher_note"], draft=draft), **how)
+        return await reply(reader, row, practice_messages(row["messages"], row["teacher_note"], draft=draft, tools=bool(row.get("tools"))), **how)
     except httpx.HTTPStatusError as exc:
         if not 400 <= exc.response.status_code < 500:
             raise
         # A chat template that takes no second user message in a row.
-        return await reader.reply(practice_messages(row["messages"], row["teacher_note"], merged=True, draft=draft), **how)
+        return await reply(reader, row, practice_messages(row["messages"], row["teacher_note"], merged=True, draft=draft, tools=bool(row.get("tools"))), **how)
+
+
+async def reply(reader, row, messages, **how):
+    if row.get("tools"):
+        return await reader.reply_action(messages, tools=row["tools"], **how)
+    return await reader.reply(messages, **how)
 
 
 def lost_in_reasoning(answer):
@@ -222,14 +228,16 @@ async def two_answers(row, reader):
     again down HOW_ASKED, and the reader remembers what worked for the scenes
     that follow. An answer asked any other way than the first counts as
     reasoned: what its user would see of it is stored to train along."""
-    from ..quick import visible
+    from ..quick import answer_of, visible
+    from ..sleep.judged import shown
 
     first = getattr(reader, "reply_how", 0)
     for how in range(first, len(HOW_ASKED)):
-        plain = await reader.reply(row["messages"], **({"max_tokens": ANSWER_TOKENS} | HOW_ASKED[how]))
+        plain = await reply(reader, row, row["messages"], **({"max_tokens": ANSWER_TOKENS} | HOW_ASKED[how]))
         # The answer with the note is the plain one changed only where the
         # note asks: a format correction must not shorten the content.
-        taught = await teacher_reply(reader, row, draft=visible(plain["content"]) or None, **HOW_ASKED[how])
+        draft = shown(answer_of(plain)) if plain.get("tool_calls") else visible(plain["content"]) or None
+        taught = await teacher_reply(reader, row, draft=draft, **HOW_ASKED[how])
         if not (lost_in_reasoning(plain) or lost_in_reasoning(taught)):
             break
     reader.reply_how = how
@@ -254,20 +262,40 @@ async def plain_answer(reader, messages):
 async def changes(row, signal, reader):
     """(kept, why, the answer with the note): does the scene's note change
     what the served model answers, towards the lesson?"""
-    from ..quick import verdict_of, visible
+    from ..quick import answer_of, verdict_of, visible
     from ..sleep.judged import shown
     from .prompts import CHANGES
 
     plain, taught = await two_answers(row, reader)
-    before, after = ({"text": a["content"], "tool_calls": []} for a in (plain, taught))
+    before, after = (answer_of(a) for a in (plain, taught))
     why = {"plain": shown(before, 300), "taught": shown(after, 300)}
-    if not visible(after["text"]) or visible(before["text"]) == visible(after["text"]):
+    from ..steps import digest, valid_action
+
+    def action_key(answer):
+        return digest([visible(answer["text"]), answer["tool_calls"]])
+
+    if not (visible(after["text"]) or after["tool_calls"]) or action_key(before) == action_key(after):
         return False, why | {"changes": "same"}, taught
+    if row.get("tools") and (
+        not valid_action(taught, row["tools"])
+        or not taught["finished"] and not after["tool_calls"] and re.search(r'<tool_call|<function=', after["text"])
+    ):
+        return False, why | {"changes": "invalid action"}, taught
     # The user's own words when there are any: the lesson is a model's
     # reading of them, and a 4B reader's can miss the point ("Just the code."
     # became "ensure all explanatory text is complete").
     guide = clip(signal.get("text") or "", 400).strip() or signal["lesson"]
-    request = clip(str(row["messages"][-1].get("content") or ""), 600)
+    if row.get("tools"):
+        # A tool result describes the state, not what the user authorized.
+        # Keep that request even when a long system prompt precedes it.
+        user = next((m for m in reversed(row["messages"]) if m.get("role") == "user"), {})
+        recent = [m for m in row["messages"][-3:] if m.get("role") != "system"]
+        request = (
+            "User request:\n" + clip(str(user.get("content") or ""), 1000)
+            + "\n\nRecent context:\n" + render_text(recent, limit=2000)
+        )
+    else:
+        request = clip(str(row["messages"][-1].get("content") or ""), 600)
     picks = []
     for swap in (False, True):
         a, b = (after, before) if swap else (before, after)
@@ -285,7 +313,7 @@ async def changes(row, signal, reader):
     return "after" in picks and "before" not in picks, why, taught
 
 
-async def check(row, signal, items, reader, lessons, *, plain=False):
+async def check(row, signal, items, reader, lessons, *, plain=False, agent_answers=False):
     """The check results of one scene, its drop code (None when kept) and why.
     plain: a plain chat's scene (see the module docstring)."""
     scene, c = row["scene"], {}
@@ -328,5 +356,18 @@ async def check(row, signal, items, reader, lessons, *, plain=False):
             "real" if c["matters"] else "neither" if answer.get("answer") == "neither" else "placebo"
         )
         why["matters_why"] = answer.get("why")
+        if c["matters"] and agent_answers:
+            c["changes"], found, taught = await changes(row, signal, reader)
+            why.update(found)
+            if c["changes"]:
+                keep_answer(row, taught)
     drop = next((k for k in ORDER if c[k] is False), None)
     return c, drop, why
+
+
+def keep_answer(row, answer):
+    from ..quick import visible
+
+    text = visible(answer["content"]) if answer["reasoned"] else answer["content"]
+    row["teacher_answer"] = {"content": text, "finished": answer["finished"],
+                             **({"tool_calls": answer["tool_calls"]} if answer.get("tool_calls") else {})}

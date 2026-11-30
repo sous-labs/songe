@@ -139,7 +139,15 @@ def wants(store, config):
     return bool(
         wanted(store, config.practice_per_signal, config.practice_kept, config.practice_written_max)
         or wanted_contrast(store, config.practice_contrast)
+        or getattr(config, "practice_agent_answers", False) and wanted_answers(store)
     )
+
+
+def wanted_answers(store):
+    """Previously checked agent scenes that still lack a teacher action."""
+    allowed = {s["id"] for s in lesson_signals(store)}
+    return [r for r in practice(store, kept=True)
+            if r["signal_id"] in allowed and r.get("tools") and not r.get("teacher_answer")]
 
 
 def wanted_contrast(store, per_lesson):
@@ -225,7 +233,7 @@ def project_name(scene):
     return name[:40] or "project"
 
 
-async def write_one(store, reader, signal, variant, request, items, lessons, workdir):
+async def write_one(store, reader, signal, variant, request, items, lessons, workdir, agent_answers=False):
     # Stable across runs (str hash() is salted per process).
     topic = P.TOPICS[(int(signal["id"][:8], 16) + variant) % len(P.TOPICS)]
     tools = [
@@ -255,7 +263,7 @@ async def write_one(store, reader, signal, variant, request, items, lessons, wor
         frame = frame_from_request(request, project_name(scene))
         messages, problems, files = build(scene, frame)
         row.update(messages=messages, tools=frame["tools"], problems=problems, final_files=files)
-    row["checks"], row["drop"], row["why"] = await check(row, signal, items, reader, lessons)
+    row["checks"], row["drop"], row["why"] = await check(row, signal, items, reader, lessons, agent_answers=agent_answers)
     return row
 
 
@@ -360,7 +368,7 @@ async def write_like(store, reader, signal, variant, request, items, lessons, te
     return row
 
 
-async def scene_row(store, reader, signal, v, request, items, lessons, workdir, text):
+async def scene_row(store, reader, signal, v, request, items, lessons, workdir, text, agent_answers=False):
     """One scene with its retries, as (row, None); (None, the last error)
     after the last retry; or (Stopped, None), returned and not raised so the
     scenes answered beside it are still saved. `text` is the new message of a
@@ -369,7 +377,7 @@ async def scene_row(store, reader, signal, v, request, items, lessons, workdir, 
         try:
             if text is not None:
                 return await write_like(store, reader, signal, v, request, items, lessons, text), None
-            return await write_one(store, reader, signal, v, request, items, lessons, workdir), None
+            return await write_one(store, reader, signal, v, request, items, lessons, workdir, agent_answers), None
         except Stopped as stop:
             return stop, None
         except Exception as exc:
@@ -390,7 +398,7 @@ def written_requests(store, signal_id, replacing=()):
     return [text for text, variant in rows if isinstance(text, str) and variant not in replacing]
 
 
-async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None):
+async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None, agent_answers=False):
     """Write missing scenes until done, the user returns or `seconds` pass.
     With kept, rounds go on while a lesson is short of kept scenes (wanted);
     then each lesson's contrast scenes. Returns how many scenes were written
@@ -400,13 +408,17 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
     deadline = time.monotonic() + seconds if seconds else None
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
     done = 0
+    if agent_answers:
+        done, stopped = await write_answers(store, reader, deadline)
+        if stopped:
+            return done
     while True:
         todo = await asyncio.to_thread(
             *((wanted, store, per_signal, kept, most) if kept else (wanted, store, per_signal))
         )
         if not todo:
             break
-        n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline)
+        n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline, agent_answers)
         done += n
         if stopped:
             return done
@@ -421,7 +433,7 @@ def past(deadline):
     return deadline is not None and time.monotonic() > deadline
 
 
-async def write_round(store, reader, todo, lessons, deadline):
+async def write_round(store, reader, todo, lessons, deadline, agent_answers=False):
     """One round of scenes: (how many were written, stopped early)."""
     from ..reading.extract import workdir_of
 
@@ -469,6 +481,7 @@ async def write_round(store, reader, todo, lessons, deadline):
                     scene_row(
                         store, reader, signal, v, request, items, lessons, workdir,
                         (texts[variants.index(v)] if variants.index(v) < len(texts) else "") if plain else None,
+                        agent_answers,
                     )
                     for v in variants[start : start + AT_ONCE]
                 )
@@ -488,6 +501,44 @@ async def write_round(store, reader, todo, lessons, deadline):
                 return done, True
             if failed >= FAILED_IN_A_ROW:
                 raise PracticeFailed(f"{type(last).__name__}: {last}") from last
+    return done, False
+
+
+async def write_answers(store, reader, deadline):
+    """Check and cache old agent scenes' targets before topping their counts up."""
+    from ..reading.store import signals
+    from .checks import changes, keep_answer
+
+    by_id = {s["id"]: s for s in await asyncio.to_thread(signals, store)}
+    todo = await asyncio.to_thread(wanted_answers, store)
+    done = 0
+
+    async def one(row):
+        good, why, taught = await changes(row, by_id[row["signal_id"]], reader)
+        row["checks"]["changes"] = good
+        row.setdefault("why", {}).update(why)
+        row["drop"] = None if good else "changes"
+        if good:
+            keep_answer(row, taught)
+        return row
+
+    for start in range(0, len(todo), AT_ONCE):
+        if past(deadline):
+            return done, True
+        rows = await asyncio.gather(*(one(r) for r in todo[start:start + AT_ONCE]), return_exceptions=True)
+        stopped, failure = False, None
+        for row in rows:
+            if isinstance(row, Stopped):
+                stopped = True
+            elif isinstance(row, Exception):
+                failure = row
+            else:
+                await asyncio.to_thread(save, store, row)
+                done += 1
+        if stopped:
+            return done, True
+        if failure is not None:
+            raise PracticeFailed(f"Agent answers: {type(failure).__name__}: {failure}") from failure
     return done, False
 
 

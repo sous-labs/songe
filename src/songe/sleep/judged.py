@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import re
 
-from ..quick import differs, identical, verdict_of, visible
+from ..quick import answer_of, differs, identical, verdict_of, visible
 from .examples import answer
 from .prompts import paired_prompts, render
 
@@ -251,8 +251,9 @@ def follows(backend, step, answer):
     both times. The same action as the teacher's is a yes without asking."""
     from ..practice.prompts import CHANGES
 
-    taught = {"text": (step.get("teacher_answer") or {}).get("content") or "", "tool_calls": []}
-    if not visible(taught["text"]):
+    target = step.get("teacher_answer") or {}
+    taught = answer_of(target)
+    if not (visible(taught["text"]) or taught["tool_calls"]):
         return False
     if not differs(taught, answer):
         return True
@@ -296,7 +297,7 @@ def learned(backend, journal, lessons, scenes, name, check):
             s["id"]: s
             for signal in lesson.get("signals") or []
             for s in scenes.get(signal, [])
-            if (s.get("teacher_answer") or {}).get("content")
+            if (s.get("teacher_answer") or {}).get("content") or (s.get("teacher_answer") or {}).get("tool_calls")
         }
         own = [own[i] for i in sorted(own)][:LEARNED_SCENES]
         passed = 0
