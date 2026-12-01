@@ -208,6 +208,13 @@ class VLLM:
             weight_bytes(v["artifact"]) for v in getattr(self, "owned", {}).values()
         )
 
+    def device_share(self):
+        """Share of each GPU Songe's own vLLM server holds while it runs (0
+        when it runs none): what stopping it gives back beside its RSS."""
+        if hasattr(self, "supervisor") and self.supervisor.process is not None:
+            return self.supervisor.device_share()
+        return 0.0
+
     async def close(self):
         await close_owned(self)
         if hasattr(self, "supervisor"):

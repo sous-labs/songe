@@ -272,6 +272,26 @@ class LlamaServer:
 class VLLMServer(LlamaServer):
     """Enable local LoRA updates on Songe's own vLLM server."""
 
+    # vLLM's own default for --gpu-memory-utilization.
+    DEFAULT_SHARE = 0.9
+
+    def device_share(self):
+        """The share of each GPU this server reserves (weights and KV cache
+        together), from the user's --gpu-memory-utilization; 0 once stopped."""
+        if self.process is None or self.process.returncode is not None:
+            return 0.0
+        argv = list(self.config.server_command)
+        for i, token in enumerate(argv):
+            name, _, inline = token.partition("=")
+            if name.replace("_", "-") != "--gpu-memory-utilization":
+                continue
+            value = inline or (argv[i + 1] if i + 1 < len(argv) else "")
+            try:
+                return min(1.0, max(0.0, float(value)))
+            except ValueError:
+                break
+        return self.DEFAULT_SHARE
+
     async def restart(self, version):
         await self.stop()
         from .protection import admit, weight_bytes

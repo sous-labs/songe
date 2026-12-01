@@ -475,3 +475,39 @@ def test_unloading_is_judged_before_it_happens():
     assert freed.vram[0].memory_free == 11_000
     # Never more than the device has.
     assert after_unload(before, 50_000).vram[0].memory_free == 24_000
+
+
+def test_unloading_vllm_frees_the_gpu_share_it_reserves():
+    from songe.memory import Snapshot
+    from songe.platform import Accel
+    from songe.schedule import after_unload
+
+    # Live, A100 80 GB: vLLM at 0.92 held 73 GB; its process RSS was 6 GB.
+    gb = 1_000_000_000
+    before = Snapshot(1000 * gb, 960 * gb, vram=(Accel("cuda", "A100", 80 * gb, 8 * gb),))
+    assert after_unload(before, 6 * gb).vram[0].memory_free == 14 * gb  # RSS alone: never fits
+    freed = after_unload(before, 6 * gb, 0.92)
+    assert freed.vram[0].memory_free == 80 * gb  # what is in use, not more
+    assert freed.available == 966 * gb  # host memory gains only the RSS
+    # A small share frees its share, never less than the RSS.
+    assert after_unload(before, 6 * gb, 0.5).vram[0].memory_free == 48 * gb
+    assert after_unload(before, 6 * gb, 0.01).vram[0].memory_free == 14 * gb
+
+
+def test_vllm_share_comes_from_its_command(config):
+    from types import SimpleNamespace
+
+    from songe.upstream.supervisor import VLLMServer
+
+    server = VLLMServer.__new__(VLLMServer)
+    server.config = config
+    server.process = SimpleNamespace(returncode=None)
+    for argv, share in (
+        (["vllm", "serve", "m", "--gpu-memory-utilization", "0.92"], 0.92),
+        (["vllm", "serve", "m", "--gpu_memory_utilization=0.5"], 0.5),
+        (["vllm", "serve", "m"], VLLMServer.DEFAULT_SHARE),
+    ):
+        config.server_command = argv
+        assert server.device_share() == share
+    server.process = SimpleNamespace(returncode=0)  # stopped: holds nothing
+    assert server.device_share() == 0.0

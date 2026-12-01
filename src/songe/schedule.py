@@ -133,8 +133,23 @@ IDLE_TICKS = 5  # an idle service checks this many times less often
 EMPTY_RUN_WAIT_MAX = 1800.0  # a run that did nothing waits at most this long
 
 
-def after_unload(sample, reclaimable):
-    """The memory picture once the agent's model is unloaded (an estimate)."""
+def after_unload(sample, reclaimable, device_share=0.0):
+    """The memory picture once the agent's model is unloaded (an estimate).
+
+    `reclaimable` is the server's own process memory. `device_share` is the
+    share of each accelerator the server reserves for itself (vLLM's
+    --gpu-memory-utilization), which that process memory does not show:
+    live, vLLM held 73 GB of an A100 while its RSS was 6 GB, and a pressed
+    Deep Dream waited for memory without end. Never more than is in use."""
+
+    def freed(a):
+        reserved = (
+            min(device_share * a.memory_total, a.memory_total - a.memory_free)
+            if device_share and a.memory_total
+            else 0
+        )
+        return max(reclaimable, reserved)
+
     return replace(
         sample,
         available=sample.available + reclaimable,
@@ -142,8 +157,8 @@ def after_unload(sample, reclaimable):
             replace(
                 a,
                 memory_free=min(
-                    a.memory_total or a.memory_free + reclaimable,
-                    a.memory_free + reclaimable,
+                    a.memory_total or a.memory_free + freed(a),
+                    a.memory_free + freed(a),
                 ),
             )
             for a in sample.vram
@@ -725,7 +740,8 @@ class Scheduler:
                 or size.get("max_teacher_sequence", float("inf")) >= shortest
             )
 
-        size = choose_size(config, calibration, after_unload(before, reclaimable), history)
+        share = getattr(self.upstream, "device_share", lambda: 0.0)()
+        size = choose_size(config, calibration, after_unload(before, reclaimable, share), history)
         if not retrying and fits(size):
             return None
         if size and not fits(size):
