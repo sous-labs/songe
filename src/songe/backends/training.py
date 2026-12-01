@@ -70,6 +70,23 @@ def training_plan(pool, anchors, config):
         again = list(once)
         random.Random(7613 + n).shuffle(again)
         plan += again
+    if passes > 1:
+        count = sum(anchor for anchor, _ in plan)
+        # Cover the general bank across the whole Night. Repeating `once`
+        # otherwise repeats its first few anchors on every pass. The pool's
+        # base-only copies are already visited as practice; prefer the general
+        # prompts when the worker supplies both kinds of anchor.
+        available = [i for i, step in enumerate(anchors) if step.get("split") == "anchor"]
+        available = available or list(range(len(anchors)))
+        choices = iter(
+            available[
+                i * len(available) // count
+                if count < len(available)
+                else i % len(available)
+            ]
+            for i in range(count)
+        )
+        plan = [(True, next(choices)) if anchor else (False, index) for anchor, index in plan]
     return plan
 
 

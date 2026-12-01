@@ -229,6 +229,79 @@ def test_a_dream_makes_its_passes_over_the_pool_each_in_a_new_order(config):
     assert plan_split(plan) == {"practice": 18, "rehearsal": 6}
 
 
+def test_a_dream_covers_the_general_bank_without_repeating_its_prefix(config):
+    import random
+    from dataclasses import replace
+
+    from songe.backends.training import plan_split, training_plan
+
+    pool = steps(48)
+    general = [s | {"split": "anchor", "hindsight": []} for s in steps(150, 100)]
+    anchors = general + [s | {"hindsight": []} for s in pool]
+    config = replace(config, learning="dreams", passes=4, anchor_fraction=0.1)
+    once = sample_plan(pool, anchors, config.anchor_fraction)
+    old = list(once)
+    for n in range(1, 4):
+        again = list(once)
+        random.Random(7613 + n).shuffle(again)
+        old += again
+    assert len({i for anchor, i in old if anchor}) == 6
+
+    plan = training_plan(pool, anchors, config)
+    selected = [i for anchor, i in plan if anchor]
+    assert selected == [i * 150 // 24 for i in range(24)]
+    assert len(set(selected)) == 24
+    # Neither practice order nor rehearsal positions/dose change.
+    assert [p for p in plan if not p[0]] == [p for p in old if not p[0]]
+    assert [anchor for anchor, _ in plan] == [anchor for anchor, _ in old]
+    assert plan_split(plan) == {"practice": 192, "rehearsal": 24}
+    assert training_plan(pool, anchors, config) == plan
+    assert training_plan(pool, anchors, replace(config, passes=1)) == once
+    assert training_plan(pool, anchors, replace(config, learning="hindsight")) == once
+
+
+@pytest.mark.parametrize("count", [0, 1, 5])
+@pytest.mark.parametrize("general", [False, True])
+def test_a_dream_exhausts_its_available_anchors_before_cycling(config, count, general):
+    from dataclasses import replace
+
+    from songe.backends.training import training_plan
+
+    anchors = steps(count, 100)
+    if general:
+        anchors = [s | {"split": "anchor"} for s in anchors] + steps(48, 1000)
+    config = replace(config, learning="dreams", passes=4, anchor_fraction=0.1)
+    plan = training_plan(steps(48), anchors, config)
+    selected = [i for anchor, i in plan if anchor]
+    available = count or (48 if general else 0)
+    expected = (
+        [i * available // 24 if 24 < available else i % available for i in range(24)]
+        if available else []
+    )
+    assert selected == expected
+
+
+def test_a_saved_night_keeps_its_frozen_rehearsal_plan(config, tmp_path):
+    from dataclasses import replace
+
+    from songe.steps import digest
+
+    pool = steps(48)
+    anchors = [s | {"split": "anchor"} for s in steps(150, 100)]
+    config = replace(config, learning="dreams", passes=4, anchor_fraction=0.1)
+    saved = sample_plan(pool, anchors, config.anchor_fraction) * 4
+    work = private_dir(tmp_path / "work")
+    write_json(work / "training-plan.json", {
+        "pool": digest(pool), "anchors": digest(anchors),
+        "samples": saved, "accumulation": 4,
+    })
+    backend = ScalarBackend(config, [0])
+    result = train(backend, pool, anchors, work, lambda *_: None)
+    expected = [(anchors if anchor else pool)[i]["id"] for anchor, i in saved]
+    assert [sid for sid, _ in backend.seen] == expected
+    assert result["iterations"] == 54 and result["samples_trained"] == 216
+
+
 def test_a_measured_step_is_two_updates_whatever_the_pass_setting(config, tmp_path):
     """Calibration times two optimizer updates. When the training loop
     repeated those two batches as it repeats a Dream's pool, a step that
