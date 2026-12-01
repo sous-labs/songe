@@ -574,7 +574,11 @@ def model_summary(model, data, snapshot=None):
     )
     # Current work replaces everything but a measured outcome of an update.
     if working and not comparison((data.get("wake") or {}).get("last")):
-        return PHASE_LABELS.get(phase, "Learning now"), ""
+        # A check says how far it is, as the Now line does (status.work_text).
+        count = PHASE_LABELS.get(phase) == "Evaluation" and re.search(
+            r"\d+ of \d+ (?:moments|answers compared)", str(activity.get("now") or "")
+        )
+        return PHASE_LABELS.get(phase, "Learning now"), count[0] if count else ""
     # A measurement that waits for idle time, as in the top status.
     reason = re.sub(r"^waiting · ", "", str(activity.get("now") or ""))
     if (

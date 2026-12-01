@@ -323,6 +323,27 @@ def test_no_dream_starts_while_a_deep_dream_trains(levels):
     scheduler.process = None
 
 
+async def test_a_press_during_a_check_names_the_check_and_how_far(levels):
+    """#337: every press during an hour-long check said only "a Deep Dream is
+    running"; it says the Dream is checking its new version, and how far."""
+    config, store, _ = levels
+    learner = store.scoped("other")
+    night = learner.night(None, status="running", phase="check", record={"data_progress": {
+        "phase": "check", "completed": 7, "total": 24, "unit": "measured"}})
+    scheduler = ModelScheduler(config, store, SimpleNamespace())
+    scheduler.process = SimpleNamespace(returncode=None)
+    scheduler.active_model = "other"
+    pressed = await scheduler.dream("other")
+    assert pressed == {"started": False, "message": "Not yet · a Deep Dream is checking its"
+                       " new version · 7 of 24 moments · pause or cancel it first"}
+    # Between the check's slices (no worker running) the same.
+    scheduler.process = None
+    learner.night(night, status="interrupted")
+    pressed = await scheduler.dream("other")
+    assert pressed == {"started": False,
+                       "message": "A Deep Dream is checking its new version · 7 of 24 moments"}
+
+
 async def test_cancel_throws_the_dream_away_and_keeps_its_practice_untrained(levels):
     config, store, _ = levels
     learner = store.scoped("other")

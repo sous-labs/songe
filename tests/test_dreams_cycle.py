@@ -543,6 +543,32 @@ def test_the_gate_shows_its_progress_while_checking(dreams):
     }
 
 
+def test_the_check_reports_each_moment_as_it_goes(dreams, monkeypatch):
+    """#337: the count advances while the check runs, its total known from
+    the start, and the Now line says it ("checking the new version · n of N")."""
+    from songe.status import work_text
+
+    config, store = dreams
+    config.example_limit = 0
+    seen, night = [], store.night
+
+    def watched(*args, **kwargs):
+        progress = (kwargs.get("record") or {}).get("data_progress") or {}
+        if kwargs.get("phase") == "check" and progress.get("phase") == "check":
+            seen.append(dict(progress))
+        return night(*args, **kwargs)
+
+    monkeypatch.setattr(store, "night", watched)
+    worker.run(config, store)
+    done = [p["completed"] for p in seen]
+    assert len(set(done)) > 2 and done == sorted(done)
+    assert all(p["total"] >= p["completed"] for p in seen) and seen[0]["total"] > 0
+    middle = seen[len(seen) // 2]
+    assert work_text({"phase": "check", "data_progress": middle}) == (
+        f"checking the new version · {middle['completed']} of {middle['total']} moments"
+    )
+
+
 def test_examples_report_answers_compared_after_the_gate(dreams, monkeypatch):
     """Live run: the page sat at "N of N measured" for 10-15 minutes while
     the before/after examples ran."""

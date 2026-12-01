@@ -1987,8 +1987,10 @@ class ModelScheduler(Scheduler):
             if running:
                 # One Deep Dream at a time (live: a press mid-Dream answered
                 # "not enough conversations" and the user thought it refused).
-                from .status import deep_step
+                from .status import deep_step, dream_checking
 
+                if checking := dream_checking(learner):
+                    return {"started": False, "message": f"A Deep Dream is {checking}"}
                 return {"started": False, "message": "A Deep Dream is already running · "
                         + deep_step(learner).removeprefix("Deep Dream · ")}
         if kind == "quick":
@@ -2390,7 +2392,10 @@ class ModelScheduler(Scheduler):
             return "this model is not supported yet"
         if self.process:
             if self.active_model == model:
-                return "a Deep Dream is running · pause or cancel it first"
+                from .status import dream_checking
+
+                checking = dream_checking(self.installation_store.scoped(model))
+                return f"a Deep Dream is {checking or 'running'} · pause or cancel it first"
             return f"{model_name(self.active_model)} is learning now"
         if any(self.in_flight.values()):
             return "the model is in use"

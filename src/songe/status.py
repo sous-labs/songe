@@ -50,10 +50,38 @@ def lines(data):
     ]
 
 
+CHECK_PHASES = {"gate", "check", "evaluate"}
+
+
+def check_count(progress):
+    """How far a Deep Dream's check has got ("7 of 24 moments"), from its
+    data_progress (sleep.worker gate_progress), or None before it is known."""
+    if not progress or progress.get("phase") != "check" or not progress.get("total"):
+        return None
+    noun = "answers compared" if progress.get("unit") == "compared" else "moments"
+    return f"{progress.get('completed') or 0} of {progress['total']} {noun}"
+
+
+def dream_checking(store):
+    """A Deep Dream checking its new version, and how far, or None (#337: a
+    check ran for an hour while presses said only "a Deep Dream is running")."""
+    night = next(
+        (n for n in reversed(store.nights()) if n["status"] in {"running", "interrupted"}),
+        None,
+    )
+    if not night or night.get("phase") not in CHECK_PHASES:
+        return None
+    count = check_count(night["record"].get("data_progress"))
+    return "checking its new version" + (f" · {count}" if count else "")
+
+
 def work_text(training, model=None):
     if not training:
         return None
     phase = training.get("phase", "record")
+    if phase in CHECK_PHASES and (count := check_count(training.get("data_progress"))):
+        # The check can run for an hour on a big model: how far it is.
+        return f"checking the new version · {count}"
     if phase == "calibrate":
         progress = training.get("data_progress") or {}
         if progress.get("target_sequence"):

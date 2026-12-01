@@ -558,6 +558,9 @@ last_update, last_trained), `idle_seconds`, `training_model`, and `training` (mo
 phase, progress, data_progress, measured optimizer step / total_steps during
 training). Each cycle names its model. Calibration reports
 its phase and completed/planned measurements; training reports committed optimizer steps from its durable plan/checkpoint and measured ETA.
+A Deep Dream's check reports `data_progress` `{phase: "check", completed, total, unit: measured | compared}`
+as each moment is measured; the Now line says "Checking the new version · 7 of 24 moments", and a Dream
+press refused meanwhile says "a Deep Dream is checking its new version · 7 of 24 moments".
 
 ### Per-model pipeline metrics (current)
 
