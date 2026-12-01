@@ -445,3 +445,26 @@ async def test_a_tick_that_waited_for_a_finished_child_finds_it_gone(levels):
     await scheduler.tick()
     assert finished == [child] and scheduler.process is None
 
+
+
+def test_a_press_for_a_model_with_nothing_to_start_ends_with_a_note(levels):
+    """Live, two learners on one model: a press for one, which had nothing it
+    could train, started the other's measuring and vanished with no word."""
+    config, store, _ = levels
+    registry.observe(config, store, "pressed")
+    registry.support(store, "pressed", "trainable")
+    store.scoped("other").add_pool([recorded_step(store, 101) | {"surprise": 1}])
+    scheduler = ModelScheduler(config, store, SimpleNamespace())
+    store.set("requested_model", "pressed")
+    store.set("requested_sleep", True)
+    # Its own model chosen, or a press not armed: nothing ends.
+    assert not scheduler.end_press_elsewhere("pressed")
+    store.set("requested_sleep", False)
+    assert not scheduler.end_press_elsewhere("other")
+    store.set("requested_sleep", True)
+    # Another model chosen: the press ends here, with why; it is not handed on.
+    assert scheduler.end_press_elsewhere("other")
+    stopped = store.scoped("pressed").get("dream_stopped")
+    assert stopped["reason"] == "training" and stopped["detail"]
+    assert store.get("requested_model") is None and store.get("requested_sleep") is False
+    assert store.scoped("other").get("dream_stopped") is None

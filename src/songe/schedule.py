@@ -2523,6 +2523,32 @@ class ModelScheduler(Scheduler):
         missing = await asyncio.to_thread(self.missing_packages, model)
         return missing or await self.training_wait(model)
 
+    def end_press_elsewhere(self, chosen):
+        """A pressed Deep Dream whose model has nothing it can start now (the
+        model chosen next is another, or none) ends here with a note saying
+        why. It is never handed to another model: live, two learners on one
+        model, a press for one started the other's measuring, the request was
+        used up, and the pressed Dream waited "for a long quiet period" with
+        no word. Returns whether a press ended."""
+        from .models.registry import summaries
+        from .practice.store import counts
+        from .status import experience_wait
+
+        asked = self.installation_store.get("requested_model")
+        if not asked or chosen == asked or not self.installation_store.get("requested_sleep"):
+            return False
+        learner = self.installation_store.scoped(asked)
+        if any(n["status"] in {"interrupted", "running", "ready"} for n in learner.nights()):
+            return False  # under way: it resumes in a later pause
+        rows = [m for m in summaries(self.installation_config, self.installation_store) if m["id"] == asked]
+        why = experience_wait(self.installation_config, self.installation_store, rows) if rows else ""
+        self.installation_store.set("requested_model", None)
+        self.installation_store.set("requested_sleep", False)
+        learner.set("dream_stopped", {"kind": "deep", "at": time.time(), "reason": "training",
+                                      "detail": why or "nothing to train yet", "kept": counts(learner)["kept"]})
+        logger.warning("deep_dream_stopped %s: %s", asked, why)
+        return True
+
     async def next_model(self):
         from .sleep.calibration_state import needs_growth
 
@@ -3742,6 +3768,11 @@ class ModelScheduler(Scheduler):
             for n in self.installation_store.scoped(row["id"]).nights()
         )
         model = await self.next_model()
+        if requested and await asyncio.to_thread(self.end_press_elsewhere, model):
+            # The press was for a model with nothing to start: it ended with
+            # its note. Another model starts only as it would unpressed.
+            requested = False
+            deep = quiet >= self.installation_config.deep_quiet_seconds
         if model is not None and not deep and not under_way:
             # A new Deep Dream starts only in a long quiet period, or when
             # asked; one under way resumes in any pause.
