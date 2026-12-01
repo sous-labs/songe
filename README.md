@@ -23,6 +23,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/sous-labs/songe.svg" alt="License: Apache-2.0"></a>
 </p>
 
+> **New · December 1, 2026.**
+> - **Qwen3.8-Flash-Next:** train it on a single 32 GB GPU; its experts stay packed to 4 bits in system RAM.
+> - **Several GPUs:** a Deep Dream splits the model's layers across your GPUs, using as few as hold it; choose which ones in the Deep Dream panel.
+> - **Choose what your model learns:** the Deep Dream panel lists every lesson and the conversations it came from; turn lessons off or edit them before the Dream starts.
+> - **Import previous lessons:** a new model can take the lessons your other models learned, and skips the ones it already follows.
+
 > **New · November 30, 2026 · Frontier distillation.** With Frontier
 > distillation on, Songe can use a frontier model you choose (any OpenAI-compatible API, or your Claude Code or
 > Codex login) to help your local model learn overnight: it writes reference
