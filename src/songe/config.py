@@ -126,8 +126,10 @@ class Config:
     # Backpropagation limit for C(X) + response, independent of teacher length.
     # 0 uses context_window as the policy ceiling; calibration targets real C(X).
     max_sequence: int = 0
-    config_schema: int = 7
-    response_tokens: int = 128
+    config_schema: int = 8
+    # General rehearsals need room beyond the old 128-token rollout budget;
+    # practice teacher answers use the same 384-token ceiling below.
+    response_tokens: int = 384
     # Most tokens of a practice scene's own teacher answer a Deep Dream trains
     # along (practice asks the teacher for at most 384). At response_tokens
     # an email's sign-off and a reasoning model's answer were cut off.
@@ -168,11 +170,12 @@ class Config:
     forced_target_loss: bool = True
     # Distillation toward the frozen base on contrast/rehearsal states.
     # Hindsight lessons and the forced answer's CE keep their own weight.
-    retention_weight: float = 1.0
+    # Four is part of the measured sparse-lesson preservation recipe.
+    retention_weight: float = 4.0
     # Contrast answers supply states for matching the original base. This
     # option keeps its whole distribution, rather than hardening a cached
     # answer with CE and excluding its stopping probability from KL.
-    contrast_kl_only: bool = False
+    contrast_kl_only: bool = True
     beta: float = 0.5
     teacher_top_k: int = 0
     token_chunk: int = 32
@@ -280,6 +283,21 @@ class Config:
             ):
                 if data.get(key) == old:
                     data.pop(key)
+        # Schema 8: preserve the base while practising a sparse lesson.
+        # Old init wrote the neutral settings into every config; current
+        # schema choices, and other response budgets/weights, remain explicit.
+        if data.get("config_schema", 1) < 8 and data.get("learning", "dreams") == "dreams":
+            for key, old in (
+                ("retention_weight", 1.0),
+                ("contrast_kl_only", False),
+            ):
+                if data.get(key) == old:
+                    data.pop(key)
+            ceiling = data.get("max_sequence", 0)
+            if ceiling <= 0:
+                ceiling = data.get("context_window", cls.context_window)
+            if data.get("response_tokens") == 128 and ceiling > cls.response_tokens:
+                data.pop("response_tokens")
         if "config_schema" in data:
             data["config_schema"] = cls.config_schema  # migrations run once
         # The old 10-minute default is retired; saved copies of it follow the new one.

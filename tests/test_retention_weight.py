@@ -12,7 +12,7 @@ def test_retention_weight_must_be_positive_and_finite(weight):
 
 
 def test_retention_weight_persists_and_invalidates_training_snapshot(tmp_path):
-    original = Config()
+    original = Config(retention_weight=1.0)
     changed = replace(original, retention_weight=4.0)
     changed.save(tmp_path)
     assert Config.load(tmp_path).retention_weight == 4.0
@@ -25,6 +25,7 @@ def test_neutral_retention_keeps_an_existing_night_resumable(config, store, monk
     from songe.schedule import resumable
 
     config.learning = learning
+    config.retention_weight = 1.0
     store.set("current", "base")
     # Simulate the stored signature before this neutral option existed,
     # retaining any other admission/evaluation policy in the current code.

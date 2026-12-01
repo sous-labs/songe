@@ -36,6 +36,7 @@ MODEL_FIELDS = {
 }
 
 LEARNING_LEVELS = ("off", "new", "all")
+RECIPE_SCHEMA = 8
 
 
 def decode(row):
@@ -86,15 +87,27 @@ def model_config_with_keys(config, store, model):
         raise ValueError(f"Unknown model: {model}")
     saved = row["config"]
     overrides = {key: value for key, value in saved.items() if key in MODEL_FIELDS}
+    # Earlier calibration persisted the old response default per model, so
+    # changing config.toml alone would leave that learner at 128 forever.
+    # Re-measure its longer budget; a saved current-schema choice is kept.
+    if (
+        saved.get("recipe_schema", 0) < RECIPE_SCHEMA
+        and config.learning == "dreams"
+        and config.response_tokens == 384
+        and saved.get("response_tokens") == 128
+        and saved.get("max_sequence", config.max_sequence) > 384
+    ):
+        overrides.update(response_tokens=384, calibration_available=False)
     return (
         replace(config, **overrides, model_key=row["id"]),
         frozenset(overrides),
-        saved.keys() - MODEL_FIELDS,
+        saved.keys() - MODEL_FIELDS - {"recipe_schema"},
     )
 
 
 def save_config(config, store):
     values = {k: v for k, v in asdict(config).items() if k in MODEL_FIELDS}
+    values["recipe_schema"] = RECIPE_SCHEMA
     with store.connect() as db:
         db.execute(
             "UPDATE models SET config=? WHERE id=?",
@@ -286,6 +299,7 @@ def register(config, store, model, ref=None, *, legacy=False):
             support(store, model, "unsupported", "embedding model")
         return find(store, model)
     values = {k: v for k, v in asdict(config).items() if k in MODEL_FIELDS}
+    values["recipe_schema"] = RECIPE_SCHEMA
     if not legacy:
         alias = public_name(model)
         if any(row["config"].get("public_model") == alias for row in entries(store)):

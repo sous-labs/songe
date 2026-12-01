@@ -351,7 +351,7 @@ def test_schema_7_moves_the_saved_old_training_defaults_and_keeps_choices(tmp_pa
     config = Config.load(tmp_path)
     assert (config.learning_rate, config.practice_per_signal, config.passes) == (1e-4, 24, 4)
     assert (config.rank, config.lora_scale, config.slice_limit) == (16, 2.0, 512)
-    assert config.config_schema == Config.config_schema == 7
+    assert config.config_schema == Config.config_schema
     # Explicit choices survive, and the migration runs once.
     path.write_text(
         "config_schema = 6\nrank = 32\nlearning_rate = 2e-5\npractice_per_signal = 5\n", encoding="utf-8"

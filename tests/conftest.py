@@ -132,6 +132,11 @@ def config(tmp_path):
         public_model="songe/test",
         base_identifier="base-test",
         max_sequence=2048,  # fixtures were sized for this; default follows context
+        # Legacy sizing/objective fixtures use these fixed policies; the
+        # production defaults have their own migration and gradient tests.
+        response_tokens=128,
+        retention_weight=1.0,
+        contrast_kl_only=False,
         # The real-steps path most worker tests were written for; dreams tests
         # (test_reading, test_practice, test_dreams_cycle) set their own.
         learning="hindsight",

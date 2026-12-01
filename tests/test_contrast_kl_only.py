@@ -18,6 +18,7 @@ def test_default_contrast_objective_keeps_old_nights_resumable(config, store, mo
     from songe.schedule import resumable
 
     config.learning = learning
+    config.contrast_kl_only = False
     store.set("current", "base")
     with monkeypatch.context() as old:
         old.setattr(configuration, "TRAINING_KEYS", tuple(

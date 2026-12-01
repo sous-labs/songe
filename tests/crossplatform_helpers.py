@@ -68,6 +68,8 @@ def torch_config(path, device="cpu"):
         token_chunk=2,
         accumulation=1,
         learning_rate=0.01,
+        retention_weight=1.0,
+        contrast_kl_only=False,
     )
     config.torch_options = {"device": device, "force_cpu": True}
     return config
