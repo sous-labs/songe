@@ -1095,7 +1095,7 @@ def run(
         # answers with the notes that would stay beside it (judged_outcomes).
         from .. import quick
 
-        notes_now = quick.block(quick.active(store)) if moments else ""
+        notes_now = quick.active(store) if moments else []
         if moments:
             try:
                 before_answers = judged.answers(
@@ -1139,7 +1139,7 @@ def run(
             candidate is loaded at that strength, or its answers are kept."""
             gone = {row["id"] for row in learned_now(scale) if row["learned"]}
             staying = [lesson for lesson in quick.active(store) if lesson.get("id") not in gone]
-            return quick.block(staying), len(gone)
+            return staying, len(gone)
 
         # A lesson that passed the note test still keeps its note when the
         # candidate, served without it, is judged worse at one of that

@@ -780,11 +780,12 @@ def test_a_note_leaves_only_when_the_candidate_follows_its_lesson_without_it(sto
     import contextlib
 
     from songe import quick
-    from songe.sleep import judged
+    from songe.sleep import judged, prompts
 
     monkeypatch.setattr(judged, "paired_prompts", lambda tok, step, config: (
         step["id"] + "|" + "".join(m["content"] for m in step["context"] if m["role"] == "system"), None))
     monkeypatch.setattr(judged, "render", lambda tok, messages, tools, **kw: messages[0]["content"])
+    monkeypatch.setattr(prompts, "render", lambda tok, messages, tools, **kw: messages[0]["content"])
     monkeypatch.setattr(judged, "answer", lambda text, tok, tools: {"text": text, "tool_calls": [], "valid": True})
     monkeypatch.setattr(practice_pool, "held_out", lambda signal, extra=(), scene=None, trained=(): True)
     wrote, asked = {}, []
@@ -803,18 +804,22 @@ def test_a_note_leaves_only_when_the_candidate_follows_its_lesson_without_it(sto
     scene("pnpm", 0, "Use `pnpm add zod` here.", "pnpm add zod")  # one of two misses: the note stays
     scene("pnpm", 1, "Use `pnpm add vite` here.", "npm install vite, as usual for JavaScript")
     store.set(quick.KEY, {"version": 1, "updated_at": None, "removed": [], "lessons": [
-        {"id": "l1", "text": "Use uv.", "signals": ["uv"]},
-        {"id": "l2", "text": "Use pnpm.", "signals": ["pnpm"]},
-        {"id": "l3", "text": "Start with Yes, chef.", "signals": ["chef"]},  # never practised
+        {"id": "l1", "text": "Use uv.", "kind": "procedure", "scope": "all requests", "signals": ["uv"]},
+        {"id": "l2", "text": "Use pnpm.", "kind": "procedure", "scope": "all requests", "signals": ["pnpm"]},
+        {"id": "l3", "text": "Start with Yes, chef.", "kind": "style", "scope": "all requests",
+         "signals": ["chef"]},  # never practised
     ]})
 
     class Fake:
-        tokenizer = config = None
+        tokenizer = None
+        config = SimpleNamespace(max_sequence=8192)
 
         def base(self):
             return contextlib.nullcontext()
 
         def sample(self, prompt, seed=None, *, deterministic=False, max_tokens=None):
+            if prompt.startswith("Select which saved note SCOPES"):
+                return [], '{"applies": [1, 2]}', None
             if "Answer A:" not in prompt:  # the candidate, from the request alone
                 asked.append(prompt)
                 return [], wrote[prompt.split("|")[0]], None
@@ -832,8 +837,8 @@ def test_a_note_leaves_only_when_the_candidate_follows_its_lesson_without_it(sto
         ("l1", 3, 3, True), ("l2", 2, 1, False), ("l3", 0, 0, False)]
     assert len(asked) == 5  # three of the five uv scenes, both pnpm ones
     uv, pnpm = [p for p in asked if ":uv#" in p], [p for p in asked if ":pnpm#" in p]
-    assert all("- Use pnpm." in p and "- Start with Yes, chef." in p and "Use uv." not in p for p in uv)
-    assert all("- Use uv." in p and "Use pnpm." not in p for p in pnpm)
+    assert all("Use pnpm." in p and "Start with Yes, chef." in p and "Use uv." not in p for p in uv)
+    assert all("Use uv." in p and "Use pnpm." not in p for p in pnpm)
 
 
 def test_a_note_practised_in_two_conversations_keeps_one_for_its_test(store):

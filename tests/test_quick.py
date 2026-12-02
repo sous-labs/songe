@@ -108,6 +108,8 @@ async def test_the_proxy_adds_the_sessions_lessons_to_the_system_prompt(
         {"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]}).encode()
 
     async def handler(request):
+        if "response_format" in json.loads(request.content):
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"applies": [1, 2]}'}}]})
         seen.append(request)
         return httpx.Response(200, stream=Chunks([reply]), headers={"content-type": "application/json"})
 
@@ -115,6 +117,11 @@ async def test_the_proxy_adds_the_sessions_lessons_to_the_system_prompt(
     store.swap("night-1", None)
     add_signal(store, "c1", "Always use Conventional Commits for commit messages.")
     quick.quick_dream(store, config)
+    def type_notes():
+        state = quick.state(store)
+        store.set(quick.KEY, state | {"lessons": [lesson | {"kind": "procedure", "scope": "all requests"}
+                                                 for lesson in state["lessons"]]})
+    type_notes()
     app, upstream = await pair(config, store, handler)
 
     def chat(first, *more):
@@ -134,6 +141,7 @@ async def test_the_proxy_adds_the_sessions_lessons_to_the_system_prompt(
         # A Quick Dream adds a lesson mid-session.
         add_signal(store, "c2", "Always keep the README under 30 lines.", revision=2)
         quick.quick_dream(store, config)
+        type_notes()
         await client.post(
             "/v1/chat/completions",
             json=chat(

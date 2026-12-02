@@ -875,6 +875,12 @@ class Store:
                 "DELETE FROM state WHERE key='imported_checks' OR key LIKE 'model:%:imported_checks'"
             )
             # Quick Dream lessons are written from the conversations.
+            from .notes import KEY as note_interpretations
+
+            db.execute(
+                "DELETE FROM state WHERE key=? OR key LIKE ?",
+                (note_interpretations, f"model:%:{note_interpretations}"),
+            )
             db.execute(
                 "DELETE FROM state WHERE key IN ('prompt_lessons','absorbed_signals','trained_signals','quick_seen','quick_last','quick_history','seen_dreams','quick_checked','dream_stopped','dream_pending_wait','dream_preparing','machine_measured','memory_wait','dream_memory_waits','dream_capacity_edges','fit_wait') OR key LIKE 'model:%:fit_wait' OR key LIKE 'model:%:dream_capacity_edges' OR key LIKE 'model:%:memory_wait' OR key LIKE 'model:%:dream_memory_waits' OR key LIKE 'model:%:dream_pending_wait' OR key LIKE 'model:%:dream_preparing' OR key LIKE 'model:%:machine_measured' OR key LIKE 'model:%:quick_checked' OR key LIKE 'model:%:dream_stopped' OR key LIKE 'model:%:quick_history' OR key LIKE 'model:%:seen_dreams' OR key LIKE 'model:%:prompt_lessons' OR key LIKE 'model:%:absorbed_signals' OR key LIKE 'model:%:trained_signals' OR key LIKE 'model:%:quick_seen' OR key LIKE 'model:%:quick_last'"
             )

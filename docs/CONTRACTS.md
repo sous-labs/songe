@@ -76,22 +76,21 @@ or by auto-dream:
 
 - Quick Dream (5–10 min, preferences): reads the newest unread conversations
   within `quick_read_seconds` (the older backlog is left to Deep), then
-  publishes the prompt lessons (`quick.py`): lessons read as applying to any
-  task, and rules the user stated (a sentence of theirs that starts like a
-  rule, used verbatim and kept first); other lessons with the evidence a note
-  needs (see practice below) wait for Deep Dream.
-  Reading writes each lesson twice: `lesson` (one or two sentences, the Deep
-  Dream teacher's note) and `short` (one instruction of at most 15 words, the
-  prompt's form); Quick Dream uses `short`, and trims `lesson` by text only for
-  signals read before `short` existed.
-  Published lessons keep their wording; near-duplicates as one, and so are
-  notes reading found to be one wish said in other words (the place then
-  keeps each wording, see `same_notes` below),
-  most recurrent then most recent first; the served model then consolidates
-  them in one call (merges same-meaning lessons, drops ones that fit only one
-  kind of task, rewrites each as one short instruction; the candidates as they
-  are if its answer is unusable), at most `prompt_lessons` and about 150
-  tokens. Background work never loads a model: an automatic Quick Dream
+  interprets each recorded user signal (`notes.py`) into a kind, synthesized
+  text, applicability scope, supporting quote and durability. Kinds are style,
+  procedure, fact, one_off, complaint and none. Only the first three can be
+  published. An explicit standing preference qualifies immediately; a concrete
+  recurring correction needs independent conversations. Repeated task edits,
+  isolated complaints, pasted imperatives and casual remarks never qualify.
+  No unusable interpretation falls back to the user's raw sentence. Copies
+  are rejected, while exact tool names, units and commands can stay in a
+  synthesis. The original recording and signal remain the evidence.
+  Notes with different kinds or scopes never fold together. Notes retain
+  their scope in `prompt_lessons`, within `prompt_lessons` count and the text
+  budget. "This project" is bound to the recorded workspace path; those notes
+  are excluded before routing if the current workspace differs or is absent.
+  Unbound chat/tool/file scopes are rejected. This interpretation also migrates old notes; untyped notes are
+  withheld from serving until interpreted. Background work never loads a model: an automatic Quick Dream
   waits when the learner's model is not loaded. A pressed Quick Dream on
   Ollama or LM Studio loads it with the server's own load (Ollama: an
   empty-prompt `/api/generate`; LM Studio: its load) when the memory
@@ -112,12 +111,26 @@ or by auto-dream:
   of starting a second one. A model that was
   already loaded is the user's and is never released; Songe's own requests
   send no `keep_alive`, so the user's setting applies. The proxy
-  adds them to the end of the system message of each new session; a session
-  keeps the lessons it started with (`LessonPins`), and the recorded request
-  stays the agent's own. Removed lessons (`remove_lesson`) never return. The
-  block ends with a line of its own (`quick.EXCEPTIONS`): the request at hand
+  pins a note snapshot for each session (`LessonPins`). On **each request**,
+  the already served upstream model selects only scopes that clearly match
+  the current request, with cached structured answers. Unknown scopes, routing
+  failures and oversized routing context produce no notes. A topic switch
+  can change the inserted prefix; preserving applicability takes priority over
+  prefix-cache reuse. Source-grounded notes require relevant supplied sources;
+  they do not apply to ordinary knowledge questions. Selected notes go at the
+  end of the system message, labelled with kind and scope. Presentation notes
+  explicitly preserve requested information. The recorded request stays the
+  agent's own. Removed lessons (`remove_lesson`) never return. The
+  removed signal IDs survive later synthesis changes; legacy removals also
+  match the original signal wording. Forget clears typed interpretations,
+  including their evidence quotes, for every learner.
+  The block ends with a line of its own (`quick.EXCEPTIONS`): the request at hand
   wins over a lesson when it asks for an exception, this time only, and every
   other request follows the lessons.
+- Adoption checks keep structured note snapshots too. Before each checked
+  answer, the already-loaded backend answers the same scope question as live
+  serving, with thinking off and 180 output tokens. Unreadable or oversized
+  selections omit notes. No second model or server is loaded for this check.
 - Quick Dream before/after: every new preference (stated rule or not; up to
   6 tried) is replayed at the moment it came from (the logged request at the
   step its signal points to; for a stated rule, the tool call before it that
@@ -132,12 +145,11 @@ or by auto-dream:
   after, changed, differs, verdict}]; the card shows the pair, or "No visible
   change at the moment it came from". Skipped when the learner's model is not
   loaded.
-- Stated rules and inferred lessons are one kind of preference. "Stated"
-  only means the user's own words: kept verbatim and ranked first. A stated
-  rule points at the step it is about, so a Deep Dream practises it like any
-  other lesson and, once adopted, it leaves the prompt.
+- Stated rules and inferred learning signals retain their original evidence
+  and step references for Deep Dream. Their prompt notes are synthesized,
+  typed and scoped by Quick Dream, regardless of the original signal label.
 - A preference the user states about themself ("I avoid dairy.", "我不吃辣")
-  is kept the same way: their sentence, word for word, in the prompt at once.
+  can support a synthesized fact note with an applicability scope.
   It counts wherever it stands, the opening message included. Rules find the
   candidates (`rules.preference_sentences`: first person, a word of taste,
   habit or need, or the words of a change of habit ("no longer", "these
@@ -156,7 +168,7 @@ or by auto-dream:
   practice no longer see it, and it stays retired when its conversation is
   read again. The order conversations are read in does not matter; answers
   come from the reader's cache unless the list of earlier sentences changed.
-- People repeat themselves. Then each note for the prompt is shown to the
+- People repeat themselves. Reading still shows each legacy lesson to the
   served model with the notes before it, oldest first (`same_note`: which of
   them could be the same wish?), and each one it names again with it alone,
   both ways round (`same_wish`: the model says each note again as an
@@ -164,24 +176,21 @@ or by auto-dream:
   one both times ("Celsius
   please, I don't think in Fahrenheit." after "In metric please.") is folded
   into it (`same_notes` in the learner's state: signal -> the first signal of
-  that wish). Folded notes are one lesson and take one place in the prompt,
-  which keeps each wording, the most recent first, as long as they fit in one
-  lesson; a change wanted once counts in every conversation it came up in,
-  however it was worded. No wording is chosen and no signal is retired, so a
-  wrong answer costs a place or shares one and never drops a note.
+  that wish). These links remain available to legacy signal/practice grouping.
+  Typed prompt notes group only compatible kind, scope and synthesized text;
+  they never concatenate raw user sentences. Repeating a task-specific edit
+  does not make it a durable prompt rule.
 - Every user message that follows an answer is judged once by the served
   model (`turn`, with thinking): a standing wish about how this user wants
-  things, a change wanted for this answer only, new work, or a reaction. Only
-  a standing wish becomes a note in the prompt at once, also when the split
-  into parts read it as a new task. A change wanted once becomes a note when
-  the same wish comes up in a second conversation; it is stored as a
-  correction for that, also when the split read it as a new task. After a plain
+  things, a change wanted for this answer only, new work, or a reaction. This
+  verdict is stored on the learning signal, also when the split into parts
+  read a wish as a new task. The verdict alone cannot admit a prompt note:
+  Quick Dream separately interprets durability, kind and scope. After a plain
   answer (no tool call), a turn the split read as saying something is wrong
   or missing while the turn question read new work or a question (a
-  reminder: "Where's my ...?") waits the same way. Other new work and
-  reactions do not become notes. The verdict also holds for a sentence shaped
-  like a rule in that message: inside new work or a reaction it is not a
-  note, and inside a change wanted once it waits for the second conversation.
+  reminder: "Where's my ...?") is stored as a correction as well. Other new
+  work and reactions do not become prompt notes. A sentence shaped like an
+  imperative does not establish lasting intent.
   A preference stated about oneself keeps its own check. Messages that were
   not judged (the opening one, "continue") are handled as before.
   A wish the user limits to now ("today only", "for now", "今天") or to this
@@ -189,13 +198,14 @@ or by auto-dream:
   note (`reading.prompts.now_only`), unless it is also said to hold
   ("always", "from now on"). A note only ever comes from what the user wrote:
   a lesson read from a tool's output (an error, a failed step) is not one
-  (`quick.suitable`); Deep Dream still practises it.
+  (`notes.prepare`); Deep Dream still practises it.
   The wish and the lesson for such a message are the model's wording of what
   the user wrote, checked in code (`rules.voiced`): one that names nothing
   the user wrote is not used, and the user's own sentence, when the message
-  is one short sentence, is the note or the lesson in its place.
-- Practice needs the same evidence as a note (`quick.admitted`, one bar for
-  both; training is harder to undo than a note). Where the user's turn was
+  is one short sentence, can remain the legacy learning signal's lesson.
+  Prompt notes never use that raw-text fallback.
+- Practice retains the legacy evidence policy (`quick.admitted`); the typed
+  note interpretation and serving filter do not change training. Where the user's turn was
   judged, Deep Dream writes scenes for a standing wish and for a rule of
   theirs at once, for a change wanted once only when the same wish has come
   up in a second conversation, and for nothing the user took out of the

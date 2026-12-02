@@ -53,12 +53,12 @@ def headers(raw, changed=False):
 
 
 class LessonPins:
-    """Quick Dream lessons for each session, fixed when it starts.
+    """A fixed note snapshot for each session, selected per current request.
 
-    The lessons go at the end of the system message. A Quick Dream that
-    changes them mid-session would change the prompt's prefix and make the
-    server process the whole conversation again, so a session keeps the
-    lessons it started with; the next session gets the new ones. Use the
+    A session keeps the snapshot it started with; the next session gets new
+    notes. Scope is checked every turn, so changing the topic can change the
+    inserted block (and its prefix cache). Correct applicability takes
+    precedence over preserving the prefix across unrelated tasks. Use the
     client's session ID when supplied and the opening messages otherwise.
     Without a session ID, a request with no assistant turn yet opens a new
     session, so it takes the current lessons even when an earlier chat
@@ -67,7 +67,10 @@ class LessonPins:
     def __init__(self, size=2048):
         from collections import OrderedDict
 
+        from .notes import TurnCache
+
         self.size, self.pins = size, OrderedDict()
+        self.turns = TurnCache(size)
 
     @staticmethod
     def key(learner, messages, session_id):
@@ -81,11 +84,11 @@ class LessonPins:
 
         return digest([learner.model_key, first("system"), first("user")])
 
-    def block_for(self, learner, messages, session_id=None):
+    def snapshot_for(self, learner, messages, session_id=None):
         from . import quick
 
         if not isinstance(messages, list) or not messages:
-            return ""
+            return []
         key = self.key(learner, messages, session_id)
         opening = not session_id and not any(
             isinstance(m, dict) and m.get("role") == "assistant" for m in messages
@@ -93,11 +96,24 @@ class LessonPins:
         if key in self.pins and not opening:
             self.pins.move_to_end(key)
             return self.pins[key]
-        text = quick.block(quick.active(learner))
-        self.pins[key] = text
+        lessons = [dict(lesson) for lesson in quick.active(learner)]
+        self.pins[key] = lessons
         if len(self.pins) > self.size:
             self.pins.popitem(last=False)
-        return text
+        return lessons
+
+    def block_for(self, learner, messages, session_id=None):
+        """Snapshot display; live serving uses selected_for before insertion."""
+        from . import quick
+
+        return quick.block(self.snapshot_for(learner, messages, session_id))
+
+    async def selected_for(self, learner, messages, reader, session_id=None, tools=()):
+        from . import notes, quick
+
+        snapshot = await asyncio.to_thread(self.snapshot_for, learner, messages, session_id)
+        return quick.block(await notes.select(snapshot, messages, reader, tools, cache=self.turns,
+                                             namespace=self.key(learner, messages, session_id)))
 
 
 # A chat the user does not want learned (a throwaway question, something
@@ -579,11 +595,16 @@ def create_app(config=None, store=None, client=None, scheduler=None):
                 if request.url.path == "/v1/chat/completions" and learner is not None:
                     # Quick Dream: the session's lessons in the system message.
                     # The recorded request stays the agent's own (original).
-                    text = await asyncio.to_thread(
-                        lesson_pins.block_for,
-                        learner,
-                        mapped.get("messages"),
-                        request.headers.get("x-session-affinity"),
+                    from .reading.client import Reader
+
+                    route_url = config.server_source_url or config.upstream_url
+                    if serving and hasattr(getattr(scheduler, "upstream", None), "request_url"):
+                        route_url = scheduler.upstream.request_url(serving)
+                    # Reuse the already served model, never load a reader model.
+                    router = Reader(learner, route_url, mapped["model"], server=config.upstream, client=client)
+                    text = await lesson_pins.selected_for(
+                        learner, mapped.get("messages") or [], router,
+                        request.headers.get("x-session-affinity"), mapped.get("tools"),
                     )
                     if text:
                         mapped["messages"] = with_lessons(mapped["messages"], text)

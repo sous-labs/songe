@@ -4,6 +4,9 @@ import math
 import re
 from datetime import datetime
 
+NOTE_SCOPE = "{kind}; applies to {scope}: {text}"
+NOTE_FORMAT = "Presentation preferences change presentation only. Preserve all information the current request needs."
+
 TRAINING_SETTINGS = "Training settings"
 IGNORED_MODEL_SETTINGS = "Ignored per-model settings"
 # Measuring ran out of room on the graphics card (live #135: vLLM held most of

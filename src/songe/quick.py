@@ -1,26 +1,21 @@
 """Quick Dream: lessons in the system prompt.
 
-Reading (in idle moments) writes a lesson for each signal. A Quick Dream
-picks the ones that suit a prompt and publishes them; the proxy adds them to
-the system message of each new session (see proxy.LessonPins). Deep Dream
-trains lessons into the weights; once a Deep Dream that trained a lesson is
-adopted, the lesson leaves the prompt (absorb).
+Reading writes learning signals. Quick Dream interprets the user's signals
+as typed, synthesized notes with explicit scope (notes.py), then publishes
+durable ones. The proxy pins a session's note snapshot and selects matching
+scopes on each request before inserting any text. Old untyped notes never
+reach the live prompt. The original signal text remains evidence, not the
+instruction. Legacy clustering below also serves practice and old stores;
+the scheduled Quick Dream always prepares typed interpretations first.
 
-Which lessons: only what the user wrote. Those read as applying to any task
-("always": standing preferences) and every lesson from the user's own
-feedback (corrections, retries, approvals), whatever its label: the
-generality label is noisy (27 of 43 on the answer key) and preferences come
-from the user. A lesson from a tool's output is never a note (Deep Dream
-still practises it). Near-duplicates are one
-lesson, and so are notes reading found to be one wish said in other words
-(reading.fold_same; the lesson then keeps each wording); the most recurrent,
-then the most recent, come first; at most config.prompt_lessons. A lesson the
-user removed never returns.
+Deep Dream still uses its existing signals/practice policy. Once an adopted
+Dream absorbs a note's signals, that note leaves the prompt. A note the user
+removed never returns.
 
 State per learner (store scoped to the model), key "prompt_lessons":
 {"version": n, "updated_at": t, "lessons": [Lesson], "removed": [text]}
-Lesson: {"id", "text", "signals": [signal ids], "added_at", "count", "rule",
-"joined" (only when the text holds several wordings of one wish)}
+Lesson: {"id", "text", "kind", "scope", "signals": [signal ids], "added_at",
+"count", "rule"}; old stores may also hold "joined".
 """
 
 import re
@@ -584,6 +579,10 @@ def quick_dream(store, config, now=None, merged=None, kept=None):
     split) plus merged (the new ones, from consolidate; the candidate clusters
     as they are when neither is given). The most recurrent first, at most
     prompt_lessons, within PROMPT_CHARS. Returns {"lessons", "added", ...}."""
+    from . import notes
+
+    if store.get(notes.KEY) is not None:
+        return notes.publish(store, config, now)
     now = time.time() if now is None else now
     current = state(store)
     if merged is None and kept is None:
@@ -735,6 +734,7 @@ def remove(store, lesson_id):
         | {
             "lessons": [lesson for lesson in current["lessons"] if lesson["id"] != lesson_id],
             "removed": current["removed"] + [gone[0]["text"]],
+            "removed_signals": sorted(set(current.get("removed_signals") or []) | set(gone[0]["signals"])),
             "version": current["version"] + 1,
             "updated_at": time.time(),
         },
@@ -790,6 +790,9 @@ def undo(store, entry_id):
         store.set(KEY, current | {
             "lessons": [lesson for lesson in current["lessons"] if lesson not in gone],
             "removed": current["removed"] + [lesson["text"] for lesson in gone],
+            "removed_signals": sorted(set(current.get("removed_signals") or []) | {
+                sid for lesson in gone for sid in lesson["signals"]
+            }),
             "version": current["version"] + 1,
             "updated_at": time.time(),
         })
@@ -837,7 +840,11 @@ def block(lessons):
     """The text added to the system message."""
     if not lessons:
         return ""
-    return "\n".join([BLOCK, *(f"- {lesson['text']}" for lesson in lessons), EXCEPTIONS])
+    from .wording import NOTE_FORMAT, NOTE_SCOPE
+
+    lines = [f"- {NOTE_SCOPE.format(**lesson)}" if lesson.get("scope") else f"- {lesson['text']}" for lesson in lessons]
+    presentation = [NOTE_FORMAT] if any(lesson.get("kind") == "style" for lesson in lessons) else []
+    return "\n".join([BLOCK, *lines, *presentation, EXCEPTIONS])
 
 
 # ---- Before and after: what a new preference changes ----------------------

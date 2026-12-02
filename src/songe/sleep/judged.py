@@ -139,7 +139,13 @@ def request_of(step):
 
 def write(backend, step, max_tokens=ANSWER_TOKENS, notes=""):
     """The loaded version's own answer at this moment (deterministic).
-    notes: the lessons block it is served with, put where the proxy puts it."""
+    notes: a structured snapshot selected per request; legacy text is accepted
+    for saved callers. Selected text goes where the proxy puts it."""
+    if isinstance(notes, list):
+        from .. import notes as scoped_notes
+        from .. import quick
+
+        notes = quick.block(scoped_notes.select_backend(notes, step.get("context") or [], backend, step.get("tools")))
     if notes:
         from ..proxy import with_lessons
 
@@ -152,11 +158,12 @@ def write(backend, step, max_tokens=ANSWER_TOKENS, notes=""):
 def answers(backend, journal, steps, name, check, kept_as=None, notes=""):
     """Every moment's answer by the loaded version, resumable. kept_as: a
     KeptMeasurements (the incumbent's answers, reused on later Dreams).
-    notes: the lessons block the version is served with (write)."""
+    notes: the structured snapshot the version is served with (write)."""
+    from ..notes import MATCH, POLICY_VERSION
     from ..steps import digest, revision_id
     from .evaluate import kept
 
-    served = [digest(notes)[:16]] if notes else []
+    served = [digest([notes, MATCH, POLICY_VERSION] if isinstance(notes, list) else notes)[:16]] if notes else []
     out = {}
     for step in steps:
         check()
@@ -513,11 +520,13 @@ def learned(backend, journal, lessons, scenes, name, check):
     learned when every answer follows it as well as the teacher's does. A
     lesson with no held-out scene cannot be shown learned, so its note
     stays."""
-    from .. import quick
+    from ..notes import MATCH, POLICY_VERSION
+    from ..steps import digest
 
     out = []
     for lesson in lessons:
-        beside = quick.block([other for other in lessons if other.get("id") != lesson.get("id")])
+        beside = [other for other in lessons if other.get("id") != lesson.get("id")]
+        scope_key = digest([beside, MATCH, POLICY_VERSION])[:16]
         own = {
             s["id"]: s
             for signal in lesson.get("signals") or []
@@ -529,7 +538,7 @@ def learned(backend, journal, lessons, scenes, name, check):
         for step in own:
             check()
             passed += bool(journal.unit(
-                f"learned-{name}-{step['id']}",
+                f"learned-{name}-{scope_key}-{step['id']}",
                 lambda step=step, beside=beside: follows(
                     backend, step, write(backend, step, LEARNED_TOKENS, notes=beside)
                 ),

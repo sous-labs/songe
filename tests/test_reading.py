@@ -788,6 +788,11 @@ ANSWERS = {
     "lesson": {"lesson": "Check the file first.", "short": "Check the file first.",
                "instance": "x.py", "generality": "kind", "verifiable": None},
     "review": {"signals": []},
+    "note_kind": {"kind": "none", "durability": "none", "text": "", "scope": "", "evidence": "", "identity": ""},
+    "note_same": {"same": 0},
+    "note_target": {"about": "assistant"},
+    "note_say": {"utterance": "", "text": ""},
+    "note_entry": {"condition": "", "scope": "Requests to edit project files"},
     "dream": None,  # filled below
     "matters": {"why": "it is about this file", "answer": "A"},
 }
@@ -888,13 +893,16 @@ async def test_a_deep_dreams_reading_writes_the_notes_before_practice(config, st
     registry.observe(config, store, "learner")
     registry.set_learning(store, "learner", "all")
     # The same correction in two conversations: a lesson for the prompt.
-    record_session(store, ask="fix the other failing test")
-    record_session(store)
+    record_session(store, ask="fix the other failing test", reply_text="Check the target file before editing.")
+    record_session(store, reply_text="Check the target file before editing.")
+    monkeypatch.setitem(ANSWERS, "note_kind", {
+        "kind": "procedure", "durability": "recurring", "text": "Read the target file before making edits.",
+        "scope": "editing project files", "evidence": "Check the target file before editing.", "identity": ""})
     learner = store.scoped("learner")
     scheduler, _ = scheduler_for(config, store, monkeypatch, loaded=["learner"])
     assert quick.active(learner) == []
     assert await scheduler.read_sessions(practice=True) > 2  # two conversations read, scenes written
-    assert [lesson["text"] for lesson in quick.active(learner)] == ["Check the file first."]
+    assert [lesson["text"] for lesson in quick.active(learner)] == ["Read the target file before making edits."]
     # Nothing new was read since: the lessons stand, no second entry.
     history = len(learner.get(quick.HISTORY) or [])
     await scheduler.read_sessions(practice=True, force=True)
@@ -951,7 +959,7 @@ async def test_quick_dream_reads_then_puts_the_lessons_in_the_prompt(config, sto
     registry.migrate(config, store)
     registry.observe(config, store, "learner")
     registry.set_learning(store, "learner", "all")
-    record_session(store)
+    record_session(store, reply_text="No, you changed the wrong file. Always keep the old entry point working.")
     learner = store.scoped("learner")
     # The user stated a rule; the served model consolidates the candidates.
     monkeypatch.setitem(ANSWERS, "classify", {"parts": [{
@@ -960,14 +968,20 @@ async def test_quick_dream_reads_then_puts_the_lessons_in_the_prompt(config, sto
     monkeypatch.setitem(ANSWERS, "consolidate", {"lessons": [
         {"text": "Keep the old entry point working when renaming.", "from": [1]}]})
     monkeypatch.setitem(ANSWERS, "review_lesson", {"scope": "general", "covered_by": 0})
+    monkeypatch.setitem(ANSWERS, "note_kind", {
+        "kind": "procedure", "durability": "explicit", "text": "Preserve existing entry points during renames.",
+        "scope": "renaming code in this project", "evidence": "Always keep the old entry point working.", "identity": ""})
+    monkeypatch.setitem(ANSWERS, "note_entry", {"condition": "", "scope": "Requests to rename code in this project"})
     scheduler, asked = scheduler_for(config, store, monkeypatch, loaded=["learner"])
     # Pressed Quick Dream: reads the newest conversation, then the lessons.
     assert await scheduler.quick_now("learner") == 1
     await scheduler.dream_task
     lessons = quick.active(learner)
-    # The user's own rule sentence, verbatim (not the model's wording).
-    assert [lesson["text"] for lesson in lessons] == ["Always keep the old entry point working."]
-    # A rule the user stated is kept as it is: no rewrite by the model.
+    # The recorded rule is synthesized and keeps its applicability boundary.
+    assert [lesson["text"] for lesson in lessons] == ["Preserve existing entry points during renames."]
+    assert lessons[0]["scope"] == "Requests to rename code in the project at /work/proj"
+    assert lessons[0]["project"] == "/work/proj"
+    assert lessons[0]["kind"] == "procedure"
     assert lessons[0]["signals"] and ("learner", "consolidate") not in asked
     # Consolidation is off by default (Granite echoed and softened lessons).
     assert learner.get("quick_last")["lessons"] == 1 and not learner.get("quick_last")["consolidated"]

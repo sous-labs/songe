@@ -414,12 +414,14 @@ async def test_json_nested_too_deep_is_refused_with_400(config, store):
 async def test_lessons_reach_the_system_message_and_stay_pinned_per_session(config, store, monkeypatch):
     from songe import quick
 
-    lessons = ["Use uv."]
+    lessons = [{"text": "Use uv.", "kind": "procedure", "scope": "all requests"}]
     monkeypatch.setattr(quick, "active", lambda learner: list(lessons))
-    monkeypatch.setattr(quick, "block", lambda found: "\n".join(found))
+    monkeypatch.setattr(quick, "block", lambda found: "\n".join(lesson["text"] for lesson in found))
     sent = []
 
     async def handler(request):
+        if "response_format" in json.loads(request.content):
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"applies": [1, 2, 3]}'}}]})
         sent.append(json.loads(request.content))
         answer = {"choices": [{"index": 0, "finish_reason": "stop",
                                "message": {"role": "assistant", "content": "ok"}}]}
@@ -436,7 +438,7 @@ async def test_lessons_reach_the_system_message_and_stay_pinned_per_session(conf
         for session in ("s1", "s1", "s2"):
             response = await client.post("/v1/responses", json=turn, headers={"session-id": session})
             assert response.status_code == 200
-            lessons.append("Sign with Sam.")
+            lessons.append({"text": "Sign with Sam.", "kind": "procedure", "scope": "all requests"})
     await upstream.aclose()
     systems = [[m for m in chat["messages"] if m["role"] == "system"] for chat in sent]
     # One system message each: the lessons join Codex's prompt, at its end.

@@ -2177,14 +2177,20 @@ class ModelScheduler(Scheduler):
 
     @staticmethod
     def signals_seen(learner):
-        """What a Quick Dream has to go on: [signal count, newest signal]."""
+        """Quick Dream input revision, including its interpretation policy."""
+        from .notes import INTERPRET, POLICY_VERSION
+
         with learner.connect() as db:
-            return list(
+            signals = list(
                 db.execute(
                     "SELECT COUNT(*), MAX(rowid) FROM signals WHERE model_id=?",
                     (learner.model_id,),
                 ).fetchone()
             )
+            read = list(db.execute(
+                "SELECT COUNT(*), MAX(revision) FROM read_sessions WHERE model_id=?", (learner.model_id,),
+            ).fetchone())
+        return digest([signals, read, INTERPRET, POLICY_VERSION])
 
     async def quick_now(self, model):
         """Quick Dream now: the newest unread conversations within the budget,
@@ -3472,66 +3478,47 @@ class ModelScheduler(Scheduler):
         )
 
     async def quick_dream(self, model, *, idle=False, reader=None):
-        """Publish one learner's prompt lessons (quick.py): the served model
-        consolidates the candidates (merges same-meaning ones, drops
-        task-specific ones, shortens them); its candidates as they are if that
-        answer is unusable. Idle: only when signals changed since the last
-        Quick Dream. Waits (None) when the learner's model is not loaded."""
-        from . import quick
+        """Interpret recorded user feedback and publish durable scoped notes.
+
+        Waits for the learner's served model; no raw-text fallback. Idle runs
+        only when signals changed or an old store needs typed interpretation.
+        """
+        from . import notes, quick
         from .reading.client import Stopped
 
         learner = self.installation_store.scoped(model)
         seen = await asyncio.to_thread(self.signals_seen, learner)
-        if learner.get("quick_seen") == seen:
+        if learner.get("quick_seen") == seen and learner.get(notes.KEY) is not None:
             # No new signals since the last Quick Dream: the published list
             # stands (a re-run would only reword it).
             learner.set("quick_checked", {"at": time.time(), "nothing_new": True})
             return None
         config = self.config_for(model)
-        # Only consolidation needs the served model; without it Quick Dream
-        # is Songe's own selection and runs whether or not the model is loaded.
-        own = reader is None and config.quick_consolidate
-        if config.quick_consolidate:
-            reader = reader or await self.reader_for(model)
-            if reader is None:
-                return None
+        # Interpretation needs the served model, even when the optional old
+        # consolidation is off. Never fall back to untyped/raw user sentences.
+        own = reader is None
+        reader = reader or await self.reader_for(model)
+        if reader is None:
+            return None
         try:
-            clusters = await asyncio.to_thread(
-                quick.candidates, learner, config.prompt_lessons * quick.CANDIDATES,
-                config.quick_min_sessions,
-            )
-            # Published lessons keep their wording; only new ones go to the model.
-            kept, fresh = await asyncio.to_thread(quick.split, learner, clusters)
-            try:
-                # quick.review (one judgement per lesson) is not used: on the
-                # live run Granite 4.2 3B answered "general, not covered" for
-                # every lesson, so it cost calls and changed nothing.
-                merged = (
-                    await quick.consolidate(reader, fresh, config.prompt_lessons)
-                    if fresh and config.quick_consolidate
-                    else None  # the clusters' own text (tidied)
-                )
-            except Stopped:
-                return None  # The user came back; the next quiet time finishes it.
-            except Exception as exc:  # Consolidation failed: candidates as they are.
-                logger.warning("quick_consolidate_failed %s: %s", model, exc)
-                merged = None
+            if not await notes.prepare(learner, reader):
+                return None
+        except Stopped:
+            return None
         finally:
             if own:
                 await reader.close()
-        before_block = quick.block(quick.active(learner))
-        result = await asyncio.to_thread(
-            quick.quick_dream, learner, config, None, fresh if merged is None else merged, kept
-        )
+        before_lessons = quick.active(learner)
+        result = await asyncio.to_thread(quick.quick_dream, learner, config)
         at = time.time()
         learner.set("quick_seen", seen)
         changes = result.pop("changes")
-        learner.set("quick_last", result | {"at": at, "consolidated": merged is not None})
+        learner.set("quick_last", result | {"at": at, "consolidated": False})
         learner.set("quick_checked", {"at": at, "nothing_new": not any(changes.values())})
         examples = []
         if changes["added"]:
             try:
-                examples = await self.quick_examples(model, before_block, changes["added"])
+                examples = await self.quick_examples(model, before_lessons, changes["added"])
             except Exception as exc:  # Examples illustrate; the prompt stands.
                 logger.warning("quick_examples_failed %s: %s", model, exc)
         await asyncio.to_thread(quick.record, learner, result | {"changes": changes}, at, examples)
@@ -3539,7 +3526,7 @@ class ModelScheduler(Scheduler):
             learner.event("quick", f"{result['added']} new lessons in the prompt")
         return result
 
-    async def quick_examples(self, model, before_block, added):
+    async def quick_examples(self, model, before_lessons, added):
         """Before and after for up to quick.EXAMPLES new preferences: the
         moment each came from, answered by the served model with the lessons
         from before this Quick Dream and with the new ones. None of this goes
@@ -3547,7 +3534,8 @@ class ModelScheduler(Scheduler):
         learner's model is not loaded."""
         import httpx
 
-        from . import quick
+        from . import notes, quick
+        from .reading.client import Reader
 
         learner = self.installation_store.scoped(model)
         version = await asyncio.to_thread(learner.version)
@@ -3559,8 +3547,8 @@ class ModelScheduler(Scheduler):
         activity = (getattr(self, "reading_activity", None) or {}).get(model)
         if activity is not None:
             activity["stage"] = "compare"
-        after_block = quick.block(quick.active(learner))
-        lessons = {lesson["text"]: lesson for lesson in quick.active(learner)}
+        after_lessons = quick.active(learner)
+        lessons = {lesson["text"]: lesson for lesson in after_lessons}
         out = []
         async with httpx.AsyncClient(timeout=180, trust_env=False) as client:
             # Every new preference, rules or not, is replayed at the moment it
@@ -3576,6 +3564,10 @@ class ModelScheduler(Scheduler):
                     logger.info("quick_example_no_moment %s: %s", model, text[:80])
                     continue
                 (url, served), server = self.serving_endpoint(version, identifier), self.installation_config.upstream
+                router = Reader(learner, url, served, server=server, client=client)
+                messages, tools = found["request"]["messages"], found["request"].get("tools")
+                before_block = quick.block(await notes.select(before_lessons, messages, router, tools))
+                after_block = quick.block(await notes.select(after_lessons, messages, router, tools))
                 before, after, differs = await quick.compare(
                     client, url, served, found["request"], before_block, after_block, server=server,
                 )
