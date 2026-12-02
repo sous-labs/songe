@@ -6,6 +6,7 @@ only requires their facts and source identifiers when the context supports them.
 """
 
 import json
+import re
 
 from ..steps import digest
 
@@ -22,6 +23,15 @@ def sessions(store):
 
     with store.connect() as db:
         return {exchange: session for session, ids in linked(db).items() for exchange in ids}
+
+
+def cited_source(step):
+    """Prefer references actually present in both source context and reply."""
+    source = next((m.get("content") or "" for m in reversed(step.get("context", []))
+                   if m.get("role") == "user"), "")
+    titles = re.findall(r"\[\[([^]\n]+)\]\]", source)
+    answer = step["teacher_answer"]["content"].casefold()
+    return any(title.strip().casefold() in answer for title in titles if title.strip())
 
 
 def recorded(store, *, checking=True, limit=LIMIT):
@@ -79,7 +89,7 @@ def recorded(store, *, checking=True, limit=LIMIT):
             "teacher_answer": {"content": text, "finished": True},
         })
     counts, selected = {}, []
-    for step in sorted(candidates, key=lambda s: digest(s["id"])):
+    for step in sorted(candidates, key=lambda s: (not cited_source(s), digest(s["id"]))):
         conversation = step["conversation"]
         if counts.get(conversation, 0) >= PER_CONVERSATION:
             continue

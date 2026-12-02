@@ -88,3 +88,37 @@ def test_recorded_states_keep_wrappers_and_separate_whole_conversations(store, m
     with store.connect() as db:
         db.execute("UPDATE exchanges SET binding='another-version'")
     assert preservation.recorded(store) == []
+
+
+def test_recorded_selection_covers_cited_sources_before_unrelated_replies(store, monkeypatch):
+    from songe.reading import store as reading
+
+    steps = []
+    for i in range(40):
+        source = "[[shipment log]]\n# shipment log\nBudget80, deliveryFriday. " + "source detail " * 8
+        context = [{"role": "user", "content": source + "What is the budget?"}]
+        text = "80 (from: shipment log)" if i == 39 else "80."
+        message = {"role": "assistant", "content": text}
+        exchange = store.record("/v1/chat/completions", {"messages": context},
+                                {"choices": [{"message": message, "finish_reason": "stop"}]},
+                                binding=f"{store.model_key}:base")
+        steps.append({"id": str(i), "conversation": "one", "source_id": exchange,
+                      "context": context, "tools": [], "action": message})
+    monkeypatch.setattr(store, "active_steps", lambda: steps)
+    monkeypatch.setattr(reading, "signals", lambda *a, **kw: [])
+    monkeypatch.setattr(preservation, "sessions", lambda _: {})
+    monkeypatch.setattr(preservation, "for_check", lambda _: True)
+    monkeypatch.setattr(preservation, "digest", lambda identity: identity)
+    selected, = preservation.recorded(store, limit=1)
+    assert selected["source_id"] == steps[-1]["source_id"]
+    assert preservation.cited_source(selected)
+    assert not preservation.cited_source(selected | {"context": [{"role": "assistant", "content": "[[shipment log]]"}]})
+    assert not preservation.cited_source(selected | {"teacher_answer": {"content": "(from: another log)"}})
+
+
+def test_old_note_titles_do_not_turn_a_later_unrelated_reply_into_preserved_qa():
+    step = {"context": [{"role": "user", "content": "[[shipment log]] Budget80."},
+                        {"role": "assistant", "content": "80."},
+                        {"role": "user", "content": "Please use that citation format from now on."}],
+            "teacher_answer": {"content": "Understood: (from: shipment log)"}}
+    assert not preservation.cited_source(step)
