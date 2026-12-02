@@ -77,6 +77,7 @@ class Config:
     practice_contrast: int = 8
     # Most a Deep Dream spends writing practice; the rest waits for the next.
     practice_seconds: float = 3600.0
+    practice_target_failures: bool = False
     # Quick Dream (quick.py): lessons in the prompt, at most this many; it
     # runs after this much quiet (not every pause) and reads the newest
     # unread conversations for at most this long, leaving the rest to Deep.

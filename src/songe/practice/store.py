@@ -312,7 +312,7 @@ def project_name(scene):
     return name[:40] or "project"
 
 
-async def write_one(store, reader, signal, variant, request, items, lessons, workdir):
+async def write_one(store, reader, signal, variant, request, items, lessons, workdir, *, focus=""):
     # Stable across runs (str hash() is salted per process).
     topic = P.TOPICS[(int(signal["id"][:8], 16) + variant) % len(P.TOPICS)]
     # Every tool the agent has: a mail agent's scenes call its mail tools
@@ -326,6 +326,8 @@ async def write_one(store, reader, signal, variant, request, items, lessons, wor
         tools=P.tools_section(request.get("tools"), tools),
         examples=json.dumps(P.TEMPLATE),
     )
+    if focus:
+        prompt += "\n\n" + focus
     scene = await reader.ask(prompt, P.scene_schema(request.get("tools"), tools), "dream", temperature=0.8, max_tokens=4000)
     row = {
         "id": f"{signal['id']}#v{variant}",
@@ -389,7 +391,7 @@ def answered(store, signal):
     return timeline.text(message.get("content")).strip()
 
 
-async def like_messages(reader, request, count, answer="", written=()):
+async def like_messages(reader, request, count, answer="", written=(), *, focus=""):
     """`count` new user messages of the same kind as the one a plain chat's
     lesson came from, asked for twelve at a time (fewer when the model wrote
     fewer). With the answer the feedback was about, the writer sees it too.
@@ -414,6 +416,8 @@ async def like_messages(reader, request, count, answer="", written=()):
                 if missing else
                 "In EVERY message, the question is fully answerable from the excerpt. Include all facts needed to answer."
             )
+            if focus:
+                coverage = "Choose the evidence and question using the private failure evidence below."
             prompt = P.CONTEXT_LIKE.format(asked=said, count=n, coverage=coverage)
         else:
             prompt = (
@@ -421,6 +425,8 @@ async def like_messages(reader, request, count, answer="", written=()):
                 if answer
                 else P.LIKE.format(asked=said, count=n)
             )
+        if focus:
+            prompt += "\n\n" + focus
         if messages or earlier:
             # A second call with the same words would get the first call's
             # answer back (the reader caches by question): it is told what
@@ -480,7 +486,7 @@ async def write_like(store, reader, signal, variant, request, items, lessons, te
     return row
 
 
-async def scene_row(store, reader, signal, v, request, items, lessons, workdir, text):
+async def scene_row(store, reader, signal, v, request, items, lessons, workdir, text, *, focus=""):
     """One scene with its retries, as (row, None); (None, the last error)
     after the last retry; or (Stopped, None), returned and not raised so the
     scenes answered beside it are still saved. `text` is the new message of a
@@ -489,7 +495,7 @@ async def scene_row(store, reader, signal, v, request, items, lessons, workdir, 
         try:
             if text is not None:
                 return await write_like(store, reader, signal, v, request, items, lessons, text), None
-            return await write_one(store, reader, signal, v, request, items, lessons, workdir), None
+            return await write_one(store, reader, signal, v, request, items, lessons, workdir, **({"focus": focus} if focus else {})), None
         except Stopped as stop:
             return stop, None
         except Exception as exc:
@@ -510,7 +516,7 @@ def written_requests(store, signal_id, replacing=()):
     return [text for text, variant in rows if isinstance(text, str) and variant not in replacing]
 
 
-async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None):
+async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None, target_failures=False):
     """Write missing scenes until done, the user returns or `seconds` pass.
     With kept, rounds go on while a lesson is short of kept scenes (wanted);
     then each lesson's contrast scenes. Returns how many scenes were written
@@ -531,7 +537,8 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
         )
         if not todo:
             break
-        n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline, cloud_state)
+        n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline, cloud_state,
+                                       target_failures=target_failures)
         done += n
         if stopped:
             return done
@@ -546,7 +553,7 @@ def past(deadline):
     return deadline is not None and time.monotonic() > deadline
 
 
-async def write_round(store, reader, todo, lessons, deadline, cloud_state):
+async def write_round(store, reader, todo, lessons, deadline, cloud_state, *, target_failures=False):
     """One round of scenes: (how many were written, stopped early)."""
     from ..reading.extract import workdir_of
     from . import sfd
@@ -563,6 +570,11 @@ async def write_round(store, reader, todo, lessons, deadline, cloud_state):
         # A plain chat (no tools): every missing scene is a new message of the
         # kind the user sent, all written in one answer.
         plain = not request.get("tools") and bool(asked(request))
+        focus = ""
+        if target_failures:
+            from .feedback import guidance
+
+            focus = await asyncio.to_thread(guidance, store, signal, request, await asyncio.to_thread(answered, store, signal))
         texts = None
         if plain:
             for wait in (*RETRY_WAITS, None):
@@ -571,6 +583,7 @@ async def write_round(store, reader, todo, lessons, deadline, cloud_state):
                         reader, request, len(variants),
                         await asyncio.to_thread(answered, store, signal),
                         await asyncio.to_thread(written_requests, store, signal["id"], variants),
+                        **({"focus": focus} if focus else {}),
                     )
                     break
                 except Stopped:
@@ -595,6 +608,7 @@ async def write_round(store, reader, todo, lessons, deadline, cloud_state):
                     scene_row(
                         store, reader, signal, v, request, items, lessons, workdir,
                         (texts[variants.index(v)] if variants.index(v) < len(texts) else "") if plain else None,
+                        **({"focus": focus} if focus else {}),
                     )
                     for v in variants[start : start + AT_ONCE]
                 )
