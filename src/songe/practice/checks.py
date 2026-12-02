@@ -290,20 +290,52 @@ async def changes(row, signal, reader, *, agent=False):
     from .prompts import CHANGES
 
     walked = (row.get("walk") or {}).get("actions") if agent else None
-    if walked:
-        # The teacher's answer at the step is the walk's last action, and the
-        # student is asked the same way at the same point (asked again
-        # another way, the teacher went back to looking around: frontier v5,
-        # 58 scenes "not both at the step").
+    verified = signal.get("verify_errors", False)
+    if verified:
+        from . import verification
         from .walk import WALK_TOKENS
 
-        context = at_step(row)
-        plain = await reader.reply(context, max_tokens=WALK_TOKENS, think=False, tools=row.get("tools"))
-        taught = {"content": walked[-1]["content"], "tool_calls": walked[-1]["tool_calls"],
-                  "finished": True, "reasoned": False}
+        context = at_step(row) if agent else row["messages"]
+        tools = row.get("tools") if agent else None
+        if walked and row["walk"].get("incumbent"):
+            plain = walked[-1] | {"finished": walked[-1].get("finished", False), "reasoned": walked[-1].get("reasoned", False)}
+        else:
+            plain = await reader.reply(context, max_tokens=WALK_TOKENS if agent else ANSWER_TOKENS,
+                                       think=False, **({"tools": tools} if tools else {}))
+        row["incumbent_answer"] = plain
+        if not plain.get("finished"):
+            error = {"status": "unclear", "why": "Incumbent answer unfinished", "evidence": ""}
+        else:
+            error = await verification.assess(reader, row, signal, acted(plain), context)
+        row["verification"] = error
+        if error.get("status") != "violates" or not error.get("evidence"):
+            return False, {"changes": "no verified error", "verification": error}, plain
+        taught = await teacher_reply(reader, row, context, draft=None if agent else plain["content"],
+                                     max_tokens=WALK_TOKENS if agent else ANSWER_TOKENS,
+                                     think=False, **({"tools": tools} if tools else {}))
+        row["repair_answer"] = taught
+        if not taught.get("finished"):
+            return False, {"changes": "repair unfinished", "verification": error}, taught
+        fixed = await verification.repair(reader, row, signal, error, acted(plain), acted(taught), context)
+        row["repair_check"] = fixed
+        if fixed.get("corrected") is not True or fixed.get("preserved") is not True:
+            return False, {"changes": "repair not corrective or lost content", "repair": fixed}, taught
     else:
-        context = at_step(row) if agent else None
-        plain, taught = await two_answers(row, reader, context, row.get("tools") if agent else None)
+        walked = (row.get("walk") or {}).get("actions") if agent else None
+        if walked:
+            # The teacher's answer at the step is the walk's last action, and the
+            # student is asked the same way at the same point (asked again
+            # another way, the teacher went back to looking around: frontier v5,
+            # 58 scenes "not both at the step").
+            from .walk import WALK_TOKENS
+    
+            context = at_step(row)
+            plain = await reader.reply(context, max_tokens=WALK_TOKENS, think=False, tools=row.get("tools"))
+            taught = {"content": walked[-1]["content"], "tool_calls": walked[-1]["tool_calls"],
+                      "finished": True, "reasoned": False}
+        else:
+            context = at_step(row) if agent else None
+            plain, taught = await two_answers(row, reader, context, row.get("tools") if agent else None)
     before, after = acted(plain), acted(taught)
     why = {"plain": shown(before, 300), "taught": shown(after, 300)}
     if shown(after) == "(nothing)" or whole(before) == whole(after):
@@ -348,6 +380,10 @@ async def changes(row, signal, reader, *, agent=False):
 async def check(row, signal, items, reader, lessons, *, plain=False):
     """The check results of one scene, its drop code (None when kept) and why.
     plain: a plain chat's scene (see the module docstring)."""
+    if signal.get("verify_errors"):
+        # Mark every attempt, including construction failures, so old-cache
+        # retirement cannot grant failed new cases a fresh attempt allowance.
+        row["verification_policy"] = 1
     scene, c = row["scene"], {}
     c["built"] = "error" not in scene and not row.get("problems")
     messages = row.get("messages") or []

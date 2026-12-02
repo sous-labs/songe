@@ -3422,6 +3422,7 @@ class ModelScheduler(Scheduler):
                             kept=volume.practice_kept, most=volume.practice_written_max,
                             contrast=volume.practice_contrast, seconds=volume.practice_seconds,
                             target_failures=volume.practice_target_failures,
+                            verify_errors=volume.practice_verify_errors,
                         )
                         self.practice_failures, self.practice_failing_since = 0, None
                         reader.log_stats("practice")

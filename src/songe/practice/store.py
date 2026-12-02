@@ -129,8 +129,10 @@ def wanted(store, per_signal, kept=0, most=0):
     with store.connect() as db:
         have, held, offsets = {}, {}, {}
         for signal_id, n, k, offset in db.execute(
-            "SELECT signal_id, SUM(COALESCE(json_extract(payload,'$.legacy_missing_context'),0)=0), SUM(kept),"
-            " MAX(CASE WHEN json_extract(payload,'$.legacy_missing_context') THEN json_extract(payload,'$.variant') ELSE 0 END)"
+            "SELECT signal_id, SUM(COALESCE(json_extract(payload,'$.legacy_missing_context'),0)=0"
+            " AND COALESCE(json_extract(payload,'$.legacy_unverified'),0)=0), SUM(kept),"
+            " MAX(CASE WHEN json_extract(payload,'$.legacy_missing_context') OR json_extract(payload,'$.legacy_unverified')"
+            " THEN json_extract(payload,'$.variant') ELSE 0 END)"
             " FROM practice WHERE model_id=? AND "
             + NOT_CONTRAST + " GROUP BY signal_id",
             (store.model_id,),
@@ -156,7 +158,8 @@ def wants(store, config):
     """Whether a Deep Dream has practice to write: scenes (wanted) or
     contrast scenes (wanted_contrast), as config sets their numbers."""
     return bool(
-        wanted(store, config.practice_per_signal, config.practice_kept, config.practice_written_max)
+        (config.practice_verify_errors and unverified(store))
+        or wanted(store, config.practice_per_signal, config.practice_kept, config.practice_written_max)
         or wanted_contrast(store, config.practice_contrast)
         or legacy_context(store)
     )
@@ -293,6 +296,27 @@ def retire_contextless(store):
     return len(rows)
 
 
+def unverified(store):
+    """Cached scenes written before single-answer verification started."""
+    from ..reading.store import signals
+
+    users = {signal["id"] for signal in signals(store) if signal.get("source") == "user"}
+    return [row for row in practice(store) if row["signal_id"] in users and not row.get("contrast")
+            and not row.get("legacy_unverified") and row.get("verification_policy") != 1]
+
+
+def retire_unverified(store):
+    """Retain the audit but never train or count an old relative preference."""
+    rows = unverified(store)
+    for row in rows:
+        row["legacy_unverified"] = True
+        row.setdefault("checks", {})["changes"] = False
+        row.setdefault("why", {})["unverified"] = True
+        row["drop"] = "changes"
+        save(store, row)
+    return len(rows)
+
+
 def source(store, signal):
     """The logged request at the earliest responsible step, and the session's
     timeline (for the copy check)."""
@@ -347,11 +371,11 @@ async def write_one(store, reader, signal, variant, request, items, lessons, wor
             # its steps on the way are context for that step (practice/walk).
             messages, problems, ws = build_scene(scene, frame)
             later, actions, end = (
-                await walk(reader, scene, P.teacher_note(signal), frame, messages, ws)
+                await walk(reader, scene, "" if signal.get("verify_errors") else P.teacher_note(signal), frame, messages, ws)
                 if not problems else ([], [], "not built")
             )
             row.update(messages=messages, tools=frame["tools"], problems=problems, final_files=ws.files,
-                       walk={"end": end, "actions": actions}, **walked(later))
+                       walk={"end": end, "actions": actions, "incumbent": bool(signal.get("verify_errors"))}, **walked(later))
         else:
             messages, problems, files, later = build_path(scene, frame)
             row.update(messages=messages, tools=frame["tools"], problems=problems, final_files=files,
@@ -516,7 +540,7 @@ def written_requests(store, signal_id, replacing=()):
     return [text for text, variant in rows if isinstance(text, str) and variant not in replacing]
 
 
-async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None, target_failures=False):
+async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contrast=0, seconds=None, target_failures=False, verify_errors=False):
     """Write missing scenes until done, the user returns or `seconds` pass.
     With kept, rounds go on while a lesson is short of kept scenes (wanted);
     then each lesson's contrast scenes. Returns how many scenes were written
@@ -527,6 +551,8 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
 
     deadline = time.monotonic() + seconds if seconds else None
     await asyncio.to_thread(retire_contextless, store)
+    if verify_errors:
+        await asyncio.to_thread(retire_unverified, store)
     await asyncio.to_thread(lesson_state.flush_rewrites, store)
     cloud_state = {"on": await asyncio.to_thread(sfd.enabled, store)}
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
@@ -538,7 +564,7 @@ async def write(store, reader, per_signal, *, limit=None, kept=0, most=0, contra
         if not todo:
             break
         n, stopped = await write_round(store, reader, todo[:limit] if limit else todo, lessons, deadline, cloud_state,
-                                       target_failures=target_failures)
+                                       target_failures=target_failures, verify_errors=verify_errors)
         done += n
         if stopped:
             return done
@@ -553,7 +579,7 @@ def past(deadline):
     return deadline is not None and time.monotonic() > deadline
 
 
-async def write_round(store, reader, todo, lessons, deadline, cloud_state, *, target_failures=False):
+async def write_round(store, reader, todo, lessons, deadline, cloud_state, *, target_failures=False, verify_errors=False):
     """One round of scenes: (how many were written, stopped early)."""
     from ..reading.extract import workdir_of
     from . import sfd
@@ -561,6 +587,13 @@ async def write_round(store, reader, todo, lessons, deadline, cloud_state, *, ta
     done = 0
     failed, last = 0, None
     for signal, variants in todo:
+        if verify_errors and signal.get("source") == "user":
+            from .. import notes
+
+            typed = (store.get(notes.KEY) or {}).get(signal["id"]) or {}
+            if typed.get("kind") not in notes.KINDS:
+                continue
+            signal = signal | {"verify_errors": True, "lesson": typed["text"], "scope": typed["scope"]}
         if past(deadline):
             return done, True
         request, items = await asyncio.to_thread(source, store, signal)
@@ -575,6 +608,14 @@ async def write_round(store, reader, todo, lessons, deadline, cloud_state, *, ta
             from .feedback import guidance
 
             focus = await asyncio.to_thread(guidance, store, signal, request, await asyncio.to_thread(answered, store, signal))
+        if verify_errors and signal.get("source") == "user":
+            from . import reply_cases
+
+            if reply_cases.eligible(request, typed):
+                done += await reply_cases.write(store, reader, signal, variants, request, items, lessons, focus)
+                if past(deadline):
+                    return done, True
+                continue
         texts = None
         if plain:
             for wait in (*RETRY_WAITS, None):
