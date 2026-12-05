@@ -307,9 +307,11 @@ async def changes(row, signal, reader, *, agent=False):
     # became "ensure all explanatory text is complete").
     guide = clip(signal.get("text") or "", 400).strip() or signal["lesson"]
     limit = AGENT_SHOWN if agent else 1500  # a whole file written, not its first lines
-    # An agent's scene ends on a tool result: the user's request opens it.
-    first = next((m for m in row["messages"] if m.get("role") == "user"), row["messages"][-1])
-    request = clip(str((first if agent else row["messages"][-1]).get("content") or ""), 600)
+    # Keep the source and current question together. A clipped first user
+    # turn loses middle source facts and leaves agent tool results out.
+    request = json.dumps(context or row["messages"], ensure_ascii=False)
+    if len(request) > 24000:
+        return False, why | {"changes": "context too long to judge"}, taught
     picks = []
     for swap in (False, True):
         a, b = (after, before) if swap else (before, after)
