@@ -33,6 +33,9 @@ class Config:
     server_command: list[str] = field(default_factory=list)
     server_owned: bool = False
     server_source_url: str = ""
+    # The user's own server, taken over with their consent (upstream/handover.py):
+    # {command, cwd, url, at}. Empty while it is theirs.
+    server_handover: dict = field(default_factory=dict)
     replace_loaded_model: bool = False
     port: int = 7613
     lms: str = "lms"

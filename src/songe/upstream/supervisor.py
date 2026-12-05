@@ -126,6 +126,20 @@ class LlamaServer:
         self.finished = threading.Event()
         self.platform = current()
 
+    def launch(self):
+        """Where and with what environment the server starts: the user's own,
+        once Songe took their server over (handover.py), else Songe's."""
+        handover = getattr(self.config, "server_handover", None) or {}
+        if not handover:
+            return {}
+        from .handover import load_env
+
+        cwd = handover.get("cwd")
+        return {
+            "cwd": cwd if cwd and Path(cwd).is_dir() else None,
+            "env": load_env(self.root) or dict(os.environ),
+        }
+
     def memory_bytes(self):
         pid = self.process.pid if self.process else None
         return (
@@ -256,6 +270,7 @@ class LlamaServer:
         self.process = await asyncio.create_subprocess_exec(
             *owned_command(argv),
             **process_options(),
+            **self.launch(),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -322,10 +337,13 @@ class VLLMServer(LlamaServer):
                 argv += [option, value]
         if "--enable-lora" not in argv:
             argv.append("--enable-lora")
-        env = os.environ | {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True"}
+        launch = self.launch()
+        env = launch.pop("env", None) or dict(os.environ)
+        env = env | {"VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True"}
         self.process = await asyncio.create_subprocess_exec(
             *owned_command(argv),
             env=env,
+            **launch,
             **process_options(),
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,

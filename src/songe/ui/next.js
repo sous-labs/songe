@@ -498,6 +498,36 @@ function deepGpus(id, g, halt) {
       : used === 1 ? fill(W.deep_gpus_one, {chosen: plural(n, 'gpus')})
       : fill(W.deep_gpus_split, {uses: used, chosen: plural(n, 'gpus')})));
 }
+// The user's own llama-server or vLLM: the offer to run it (same command, same
+// port, paused while a Dream trains), why Songe cannot, or how it went.
+function handoverNote(h) {
+  if (!h) return null;
+  const close = () => control('handover', {accept: false});
+  const x = el('button', {type: 'button', class: 'notice-close', 'aria-label': W.close, onclick: close}, '×');
+  if (h.state === 'offered') return el('div', {class: 'notice handover', role: 'status', 'data-failure': 'false'},
+    el('p', {}, fill(W.handover_offer, {server: h.server}),
+      el('span', {class: 'muted'}, ` · ${W.handover_how}`)),
+    el('p', {class: 'handover-command muted'}, el('code', {}, h.command)),
+    el('p', {class: 'report-actions'},
+      el('button', {type: 'button', class: 'notice-action', onclick: () => {
+        if (window.confirm(fill(W.handover_confirm, {server: h.server}))) control('handover', {accept: true}); }}, W.handover_yes),
+      el('button', {type: 'button', class: 'text-action', onclick: close}, W.handover_no)), x);
+  // After Not now: the Dream waits, and says why, with the offer one click away.
+  if (h.state === 'declined') return el('div', {class: 'notice handover', role: 'status', 'data-failure': 'false'},
+    el('p', {}, fill(W.handover_waiting, {server: h.server})),
+    el('p', {class: 'report-actions'},
+      el('button', {type: 'button', class: 'notice-action', onclick: () => {
+        if (window.confirm(fill(W.handover_confirm, {server: h.server}))) control('handover', {accept: true}); }}, W.handover_yes)));
+  if (h.state === 'blocked') return el('div', {class: 'notice handover', role: 'status', 'data-failure': 'true'},
+    el('p', {}, fill(W.handover_blocked, {server: h.server, reason: h.blocker})),
+    h.fix ? el('p', {class: 'handover-command'}, el('code', {}, h.fix)) : null, x);
+  if (h.state === 'failed') return el('div', {class: 'notice handover', role: 'status', 'data-failure': 'true'},
+    el('p', {}, fill(W.handover_failed, {server: h.server, error: h.error || ''})), x);
+  if (h.state === 'done') return el('div', {class: 'notice handover', role: 'status', 'data-failure': 'false'},
+    el('p', {}, fill(W.handover_done, {server: h.server})), el('button', {type: 'button', class: 'notice-close',
+      'aria-label': W.close, onclick: () => control('handover', {accept: false})}, '×'));
+  return null;
+}
 function deepPanelView(id, ml) {
   const d = ml?.deep_lessons || {lessons: [], on: 0, unread: 0};
   const halt = () => { if (countdown) { stopCountdown(); render(); } };
@@ -902,6 +932,8 @@ function modelView(id, ml, inv, paused = false) {
         {name: inv?.name || id, reason: ml.machine_measured.reason || ''})),
       el('button', {type: 'button', class: 'notice-close', 'aria-label': W.close,
         onclick: () => control('seen', {model: id, id: 'measured'})}, '×')) : null,
+    // The user's own server holds the memory a Dream needs: Songe offers to run it.
+    handoverNote(last?.status?.handover),
     // A pressed Deep Dream that stopped before training says so until closed.
     ml?.stopped && !ml?.current ? stoppedNote(id, ml.stopped) : null,
     // A pressed Deep Dream between its runs: it keeps showing, with its step.
