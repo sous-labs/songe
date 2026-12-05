@@ -948,6 +948,17 @@ def api_routes(config, store, scheduler=None, *, release=None):
                 elif action in {"pause", "resume"}:
                     await asyncio.to_thread(store.set, "paused", action == "pause")
                     if action == "pause" and scheduler:
+                        # A pressed Dream must not be killed mid-flight: a
+                        # started Dream never vanishes without a note. Let it
+                        # finish — its read/review loops stop themselves on
+                        # the next paused check — and only cancel the idle
+                        # background reading and reply review.
+                        for name in ("reading_task", "review_task"):
+                            task = getattr(scheduler, name, None)
+                            if (isinstance(task, asyncio.Task)
+                                    and task is not asyncio.current_task()
+                                    and not task.done()):
+                                task.cancel()
                         scheduler.interrupt("paused")
                 elif action == "sleep_now":
                     await asyncio.to_thread(store.set, "requested_sleep", True)
