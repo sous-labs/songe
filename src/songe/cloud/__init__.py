@@ -268,7 +268,11 @@ def _preview(messages):
     for message in reversed(messages):
         content = message.get("content")
         if isinstance(content, list):
-            content = " ".join(p.get("text", "") for p in content if isinstance(p, dict))
+            content = " ".join(
+                p["text"]
+                for p in content
+                if isinstance(p, dict) and isinstance(p.get("text"), str)
+            )
         if isinstance(content, str) and content.strip():
             return " ".join(content.split())
     return ""
