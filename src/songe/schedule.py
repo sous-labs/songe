@@ -1963,13 +1963,18 @@ class ModelScheduler(Scheduler):
         everything, write practice, and start training too when everything it
         waits on is met. Returns whether anything started and one line saying
         what, or what is missing."""
-        from .wording import dream_message, quick_message
+        from .wording import dream_message, dream_retry_message, quick_message
 
         blocked = self.dream_blocked(model)
         if blocked:
             return {"started": False, "message": dream_message(blocked=blocked)}
+        interrupted_rewind = []
         if kind == "deep":
             learner = self.installation_store.scoped(model)
+            interrupted_rewind = [
+                n for n in learner.nights()
+                if n["status"] == "interrupted" and n.get("phase") == "rewind"
+            ]
             # A memory wait counts only through its pending request (live: a
             # leftover wait alone blocked every press).
             # A request counts only while armed (requested_sleep): after an
@@ -1982,7 +1987,11 @@ class ModelScheduler(Scheduler):
                     self.installation_store.get("requested_model") == model
                     and self.installation_store.get("requested_sleep")
                 )
-                or any(n["status"] in {"running", "interrupted", "ready"} for n in learner.nights())
+                or any(
+                    n["status"] in {"running", "ready"}
+                    or (n["status"] == "interrupted" and n.get("phase") != "rewind")
+                    for n in learner.nights()
+                )
             )
             if running:
                 # One Deep Dream at a time (live: a press mid-Dream answered
@@ -2022,6 +2031,21 @@ class ModelScheduler(Scheduler):
         pressed.set("dream_capacity_edges", None)
         pressed.set("memory_wait", None)
         pressed.set("dream_memory_waits", None)
+        if interrupted_rewind:
+            # A rewind stopped before optimization is durable work, not a live
+            # worker. Retry it after the normal preflight: the stale stopped
+            # note and any leftover memory wait are cleared above, so nothing
+            # holds the retry run and the old "stopped before training" note
+            # does not outlive the press. A check between slices stays above.
+            config = self.config_for(model)
+            if not any(resumable(n, pressed, config) for n in interrupted_rewind):
+                return {"started": False, "message": dream_retry_message(changed=True)}
+            wait = await self.training_wait(model)
+            if wait is not None:
+                return {"started": False, "message": dream_retry_message(wait=wait)}
+            self.installation_store.set("requested_model", model)
+            self.installation_store.set("requested_sleep", True)
+            return {"started": True, "message": dream_retry_message()}
         wait = await self.training_wait(model)
         reading, unread = await self.read_now(model)
         if wait is None:
