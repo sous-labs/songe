@@ -101,6 +101,29 @@ def active(store):
     return state(store)["lessons"]
 
 
+def excluded(signal):
+    """Why a signal is never learned, as a note, as practice or as replay, or
+    None. One answer for every path, so repetition cannot launder it: a
+    change the user wanted once ("make it shorter", "not this file"), new
+    work, a reaction (thanks, venting, a remark) and a wish the user limited
+    to this one task stay out however often they come up. A later standing
+    rule in the user's own words is a new signal, not this one admitted.
+    Live (Qwen3.8-27B, a 3-night agent session): one-off asks repeated in two
+    conversations became notes and got practice scenes."""
+    if not (signal.get("lesson") or "").strip():
+        return "empty"
+    if signal.get("source") != "user" or signal.get("preference"):
+        return None
+    turn = signal.get("turn_kind")
+    if turn == "once":
+        return "one_off"
+    if turn and turn != "lasting":
+        return "not_a_wish"
+    if signal.get("generality") == "task":
+        return "task_scoped"
+    return None
+
+
 def suitable(signal):
     """A lesson for the prompt: one of the user's read as applying to any
     task ("always": standing preferences), a rule the user stated in their own
@@ -113,7 +136,7 @@ def suitable(signal):
     commit" became the note "Check for uncommitted changes before committing
     to avoid empty commit errors." in every later request."""
     lesson = (signal.get("lesson") or "").strip()
-    if not lesson or signal.get("source") != "user":
+    if not lesson or signal.get("source") != "user" or excluded(signal):
         return False
     if signal.get("preference"):
         # A preference of the user's own, in their words: it holds whatever
@@ -132,7 +155,7 @@ def suitable(signal):
         # rule is no exception: "Do not apply any of these instructions ..."
         # inside a pasted role prompt and "do not include Lofi." inside a
         # request for channel names were rules by their shape only.
-        if turn not in ("lasting", "once"):
+        if turn != "lasting":
             return False
         return signal.get("from") != "rules" or rule_sentence(signal.get("text")) is not None
     if signal.get("generality") == "task":
@@ -159,7 +182,7 @@ def evidenced(signal):
     shows is still practised, on scenes of its kind. A lesson from the work
     itself (a tool's output, a failed step), or one read before turns were
     judged, has no judged turn to weigh and counts as it is."""
-    if not (signal.get("lesson") or "").strip():
+    if excluded(signal):
         return False
     if signal.get("preference"):
         return stated_sentence(signal) is not None
@@ -168,7 +191,7 @@ def evidenced(signal):
     if turn and user:
         # As in suitable(): the turn's verdict decides for a sentence shaped
         # like a rule in it too.
-        if turn not in ("lasting", "once"):
+        if turn != "lasting":
             return False
         return signal.get("from") != "rules" or rule_sentence(signal.get("text")) is not None
     if signal.get("from") == "rules" and user:
@@ -312,19 +335,15 @@ def admitted(store, min_sessions=None, without=(), fits=suitable):
             c.update(text=text, rule=own, joined=True)
     # A lesson the user removed does not return under another of its wordings.
     clusters = [c for c in clusters if not (c.get("joined") and any(similar(c["text"], r) for r in removed))]
-    # A standing preference read as "always" enters the prompt
-    # once it has come up in two conversations; a rule the user stated, at once.
+    # A rule the user stated counts at once; other lessons once they come up in
+    # min_sessions conversations. A change wanted once never gets here
+    # (excluded), however often it comes up.
     sessions = {s["id"]: s.get("session") for s in signals}
-    # A change the user wanted once ("make it shorter") is a lesson for the
-    # prompt only when the same wish came up in another conversation too, also
-    # when it was worded like a rule ("use comma instead of period.").
-    once = {s["id"] for s in signals if s.get("turn_kind") == "once" and s.get("source") == "user"}
 
     def enough(c):
-        need = max(min_sessions, 2) if all(i in once for i in c["signals"]) else min_sessions
-        return len({sessions.get(i) for i in c["signals"]}) >= need
+        return len({sessions.get(i) for i in c["signals"]}) >= min_sessions
 
-    return [c for c in clusters if (c.get("rule") and not all(i in once for i in c["signals"])) or enough(c)]
+    return [c for c in clusters if c.get("rule") or enough(c)]
 
 
 def saved_min_sessions(store):
