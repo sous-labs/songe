@@ -1121,3 +1121,6 @@ def preference_lines(name, lessons):
     for n, lesson in enumerate(lessons, 1):
         lines.append(f"  {n:>2}  {' '.join(str(lesson.get('text') or '').split())}")
     return lines
+
+PRESERVATION_UNREADABLE = "Existing-behavior check could not be read"
+PRESERVATION_LOST = "Existing behavior lost: better on {wins}, worse on {losses}"
