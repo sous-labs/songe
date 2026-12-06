@@ -3080,6 +3080,11 @@ class ModelScheduler(Scheduler):
         owns = getattr(self.upstream, "owns_server", None)
         restart = getattr(self.upstream, "restart", None)
         if not (owns and owns()) and version and restart:
+            if self.installation_store.get("paused", False):
+                # The user's server no longer answers while paused; route
+                # Songe's own calls to its own copy, same as when it does
+                # not answer (below), instead of a dead endpoint.
+                return config.upstream_url, served
             await restart(version)
         logger.info("own_calls_on_songe_server %s: %s does not answer", identifier, source)
         return config.upstream_url, served
@@ -3103,6 +3108,8 @@ class ModelScheduler(Scheduler):
     async def review_replies(self, *, force=False):
         """Idle gaps first read new user replies with the loaded model.
         Returns how many it read."""
+        if not force and self.installation_store.get("paused", False):
+            return 0
         if getattr(self.installation_config, "learning", "") == "dreams":
             return 0  # Dreams read whole sessions instead (read_sessions).
         if getattr(self, "review_task", None):
@@ -3235,6 +3242,8 @@ class ModelScheduler(Scheduler):
         reading (a Deep Dream's reading does too, before it writes practice).
         Never loads a model; a learner whose model is not loaded
         waits. Returns how many sessions were read and scenes written."""
+        if not force and self.installation_store.get("paused", False):
+            return 0
         if self.installation_config.learning != "dreams":
             return 0
         if getattr(self, "reading_task", None):
@@ -3265,6 +3274,8 @@ class ModelScheduler(Scheduler):
             done = 0
             learner = None
             for row in registry.entries(self.installation_store):
+                if not force and self.installation_store.get("paused", False):
+                    return done
                 if not row["enabled"] or (only and row["id"] != only):
                     continue
                 if not only and not registry.auto_dream(self.installation_store, row):
@@ -3518,6 +3529,7 @@ class ModelScheduler(Scheduler):
                 self.last_traffic == traffic
                 and not self.process
                 and not any(self.in_flight.values())
+                and not self.installation_store.get("paused", False)
             ),
         )
 
@@ -3722,6 +3734,9 @@ class ModelScheduler(Scheduler):
                         await self.finish()
             else:
                 await super().tick()
+            return
+        if self.installation_store.get("paused", False):
+            self.reason = "Paused"
             return
         gaps = gap_history(
             self.installation_store.traffic_times(
