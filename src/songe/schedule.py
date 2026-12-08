@@ -2486,6 +2486,11 @@ class ModelScheduler(Scheduler):
                 snapshot, TrainingPlatform(self.platform, config)
             )
             wait = self.memory_wait(config, store, before, reclaimable)
+            if wait == "Measuring memory for longer conversations":
+                # The Dream measures that itself before training: not a reason
+                # it cannot train, so a press is armed (a wait here would end
+                # the Dream with a note once practice was written).
+                return None
             if wait:
                 return flow_state(wait)
         return None
@@ -2549,10 +2554,16 @@ class ModelScheduler(Scheduler):
         return missing or await self.training_wait(model)
 
     def repeat_has_no_work(self, model):
-        """Reading has finished and an adopted Dream has nothing left to train.
+        """Reading has finished and a Dream after a finished one (adopted or
+        turned down) has nothing left to train.
 
         Calibration growth alone is not work: don't park the serving model to
-        measure a repeat Night which cannot train anything.
+        measure a repeat Night which cannot train anything. A turned-down
+        Dream's scenes are not new work either: on their own they wait
+        (practice.pool.untrained). Live (Qwen3.8-27B, quick eval): Dream 1
+        was rejected, Dream 2 read one conversation that gave no new scene,
+        measured memory for 36 minutes, then stopped "before training ·
+        getting ready to train".
         """
         from .practice.pool import untrained
         from .reading.store import pending
@@ -2561,7 +2572,7 @@ class ModelScheduler(Scheduler):
         nights = learner.nights()
         return (
             config.learning == "dreams"
-            and any(n["status"] == "accepted" for n in nights)
+            and any(n["status"] in {"accepted", "rejected"} for n in nights)
             and not any(n["status"] in {"interrupted", "running", "ready"} for n in nights)
             and not pending(learner)
             and not untrained(learner)
@@ -2586,13 +2597,19 @@ class ModelScheduler(Scheduler):
         if any(n["status"] in {"interrupted", "running", "ready"} for n in learner.nights()):
             return False  # under way: it resumes in a later pause
         rows = [m for m in summaries(self.installation_config, self.installation_store) if m["id"] == asked]
-        why = experience_wait(self.installation_config, self.installation_store, rows) if rows else ""
         self.installation_store.set("requested_model", None)
         self.installation_store.set("requested_sleep", False)
+        # Worded once the request is gone: while it is still named, the wait
+        # reads as the pressed Dream's own next step (live: the note said
+        # "stopped before training · Deep Dream · getting ready to train").
+        why = experience_wait(self.installation_config, self.installation_store, rows) if rows else ""
         reason = "training"
         if rows and rows[0]["support"] == "trainable" and self.config_for(asked).learning == "dreams":
             if self.repeat_has_no_work(asked):
-                reason = "nothing_new"
+                finished = [n for n in learner.nights() if n["status"] in {"accepted", "rejected"}]
+                # After a turned-down Dream, say why its scenes did not train
+                # again, not "nothing new" alone.
+                reason = "turned_down" if finished[-1]["status"] == "rejected" else "nothing_new"
         learner.set("dream_stopped", {"kind": "deep", "at": time.time(), "reason": reason,
                                       "detail": why or "nothing to train yet", "kept": counts(learner)["kept"]})
         logger.warning("deep_dream_stopped %s: %s", asked, why)

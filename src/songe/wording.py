@@ -5,6 +5,11 @@ import re
 from datetime import datetime
 
 NOTHING_NEW_TONIGHT = "Nothing new to learn tonight"
+# A pressed Deep Dream after a turned-down one, with no new practice: its
+# scenes alone would be turned down again (practice.pool.untrained).
+NOTHING_NEW_SINCE_TURNED_DOWN = (
+    "Nothing new to practise since the last Dream was turned down · talk to your agent, then dream again"
+)
 
 TRAINING_SETTINGS = "Training settings"
 IGNORED_MODEL_SETTINGS = "Ignored per-model settings"

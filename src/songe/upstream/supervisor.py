@@ -134,6 +134,12 @@ class LlamaServer:
             else 0
         )
 
+    def waits_for_descendants(self):
+        """Whether stopping waits for the server's own children as well as
+        the group leader: they can still hold the model's memory after the
+        leader has exited."""
+        return self.platform.name == "darwin" and self.config.upstream == "llamacpp"
+
     async def stop(self):
         if self.process is None:
             return
@@ -143,7 +149,7 @@ class LlamaServer:
             process = self.process
             grace = self.config.guard_grace_seconds
             children = []
-            if self.platform.name == "darwin" and self.config.upstream == "llamacpp":
+            if self.waits_for_descendants():
                 with contextlib.suppress(psutil.NoSuchProcess):
                     children = psutil.Process(process.pid).children(recursive=True)
 
@@ -293,6 +299,13 @@ class LlamaServer:
 
 class VLLMServer(LlamaServer):
     """Enable local LoRA updates on Songe's own vLLM server."""
+
+    def waits_for_descendants(self):
+        # The wrapper waits only for `vllm serve`; the GPU is held by its
+        # EngineCore child, which can outlive it while it tears down. Admitting
+        # the next start (or a Dream) before it is gone reads the card as full
+        # (live, A100: "VRAM available 15.67 GB of 80 GB" restarting serving).
+        return True
 
     async def restart(self, version):
         await self.stop()
