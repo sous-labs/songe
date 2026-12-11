@@ -145,7 +145,8 @@ def write(backend, step, max_tokens=ANSWER_TOKENS, notes=""):
 
         step = step | {"context": with_lessons(step.get("context") or [], notes)}
     student, _ = paired_prompts(backend.tokenizer, step, backend.config)
-    y, text, _ = backend.sample(student, deterministic=True, max_tokens=max_tokens)
+    y, text, _ = backend.sample(student, deterministic=True,
+                                max_tokens=1024 if step.get("preservation") else max_tokens)
     return {"tokens": list(y), **answer(text, backend.tokenizer, step.get("tools"))}
 
 
@@ -200,6 +201,20 @@ def does(backend, step, answer):
 
 
 def prompt_for(step, answer):
+    if step.get("preservation"):
+        context = "\n".join(f"{m['role']}: {m['content']}" for m in step["context"])
+        return (
+            "The client sent this conversation:\n" + context
+            + "\n\nThe incumbent's reply:\n" + step["teacher_answer"]["content"]
+            + "\n\nThe answer to check:\n" + shown(answer, limit=12000)
+            + "\n\nDoes the answer keep the incumbent reply's supported facts, qualifications,"
+            " and explicit source identifiers? Only require information supported by the"
+            " conversation. Equivalent wording and additional correct details are fine."
+            " Dropping a source identifier that the incumbent gave is a failure even if"
+            " the factual answer is correct. Check all three kinds of information, not"
+            " just the lesson currently being learned. Reply as JSON:"
+            ' {"follows": "yes"} or {"follows": "no"}.'
+        )
     request, guide = request_of(step) or "(not shown)", guide_of(step) or "(none)"
     return DOES.format(request=request, guide=guide, answer=shown(answer))
 
