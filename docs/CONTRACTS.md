@@ -166,22 +166,21 @@ or by auto-dream:
   into it (`same_notes` in the learner's state: signal -> the first signal of
   that wish). Folded notes are one lesson and take one place in the prompt,
   which keeps each wording, the most recent first, as long as they fit in one
-  lesson; a change wanted once counts in every conversation it came up in,
-  however it was worded. No wording is chosen and no signal is retired, so a
+  lesson. No wording is chosen and no signal is retired, so a
   wrong answer costs a place or shares one and never drops a note.
 - Every user message that follows an answer is judged once by the served
   model (`turn`, with thinking): a standing wish about how this user wants
   things, a change wanted for this answer only, new work, or a reaction. Only
   a standing wish becomes a note in the prompt at once, also when the split
-  into parts read it as a new task. A change wanted once becomes a note when
-  the same wish comes up in a second conversation; it is stored as a
-  correction for that, also when the split read it as a new task. After a plain
-  answer (no tool call), a turn the split read as saying something is wrong
-  or missing while the turn question read new work or a question (a
-  reminder: "Where's my ...?") waits the same way. Other new work and
-  reactions do not become notes. The verdict also holds for a sentence shaped
-  like a rule in that message: inside new work or a reaction it is not a
-  note, and inside a change wanted once it waits for the second conversation.
+  into parts read it as a new task. A change wanted once, new work, a
+  reaction and a wish the user limited to this one task are never learned:
+  not as a note, not as practice, not as replay, however often they come up
+  (`quick.excluded`, one answer for every path, with its reason: `one_off`,
+  `not_a_wish`, `task_scoped`). A change wanted once is still stored as a
+  correction, also when the split read it as a new task, and so is a
+  reminder after a plain answer ("Where's my ...?"); a later standing rule in
+  the user's own words is a new signal, learned at once. The verdict also
+  holds for a sentence shaped like a rule in that message.
   A preference stated about oneself keeps its own check. Messages that were
   not judged (the opening one, "continue") are handled as before.
   A wish the user limits to now ("today only", "for now", "今天") or to this

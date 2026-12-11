@@ -114,12 +114,13 @@ def test_practice_takes_only_lessons_with_the_evidence_a_note_needs(store):
                             "teacher_note": "n"})))
     steps = pool.practice_steps(store) + pool.practice_steps(store, split="held_out")
     assert [s["signal_id"] for s in steps] == ["lasting"]
-    # The same wish in a second conversation: now it is a lesson, for both.
+    # The same one-off in a second conversation is still a one-off: no note,
+    # no practice, its old scenes not trained.
     add("again", "s5", "Always include the exact file pattern the user requested.", turn_kind="once", generality="always")
-    assert in_prompt() == ["again", "lasting", "once"]
-    assert practised() == ["again", "kind", "lasting", "once", "task", "tool"]
+    assert in_prompt() == ["lasting"]
+    assert practised() == ["kind", "lasting", "task", "tool"]
     steps = pool.practice_steps(store) + pool.practice_steps(store, split="held_out")
-    assert sorted(s["signal_id"] for s in steps) == ["lasting", "once"]
+    assert sorted(s["signal_id"] for s in steps) == ["lasting"]
     # A lesson the user took out of the prompt is not practised either.
     state = quick.state(store) | {"removed": ["Use pnpm, never npm."]}
     store.set(quick.KEY, state)
