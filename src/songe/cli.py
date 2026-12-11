@@ -1001,6 +1001,26 @@ def default_choice(args):
     return None
 
 
+def give_back_server(config, root, emit):
+    import tempfile
+
+    from .upstream.handover import give_back, port_taken
+
+    port = __import__("urllib.parse").parse.urlparse(config.server_handover.get("url", "")).port
+    deadline = time.monotonic() + 30
+    while port and port_taken(port) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    log = Path(tempfile.gettempdir()) / "songe-your-server.log"
+    try:
+        process = give_back(config, root, log)
+    except OSError as exc:
+        emit(f"Could not start your server again ({exc}): {' '.join(config.server_handover['command'])}")
+        return None
+    if process:
+        emit(f"Your server runs as yours again (process {process.pid}, output in {log})")
+    return process
+
+
 def main(argv=None):
     configure_stdio()
     args = parser().parse_args(argv)
@@ -1180,6 +1200,10 @@ def main(argv=None):
             # to end; six seconds left the service removed but agents wired.
             with require_stopped(root, timeout=30):
                 conflicts = agents.restore(root)
+                # A server of the user's that Songe took over runs as theirs
+                # again, started as it was (before --purge removes its settings).
+                if config.server_handover:
+                    give_back_server(config, root, result)
                 if args.purge and confirm(
                     "Delete Songe-created models and all Songe data?", args.yes
                 ):

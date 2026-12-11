@@ -316,6 +316,9 @@ def snapshot(config, store, scheduler=None, *, live=False, release=None, lean=Fa
         "version": current,
         "paused": paused,
         "reason": terse(reason),
+        # The user's own llama-server or vLLM: Songe's offer to run it while
+        # a Dream waits for the memory it holds, or how the handover went.
+        "handover": handover_note(config, store, reason),
         "activity": status,
         # While a Dream trains or measures: how busy the GPU is (one line).
         "gpu": gpu_line(scheduler) if live else None,
@@ -360,6 +363,16 @@ def gpu_line(scheduler):
     from .platform.common import gpu_usage
 
     return gpu_usage()
+
+
+def handover_note(config, store, reason):
+    from .upstream.handover import offer
+
+    try:
+        return offer(config, store, reason)
+    except Exception:  # noqa: BLE001 - the note is optional; the page must render
+        logging.getLogger("songe").exception("handover_note_failed")
+        return None
 
 
 def machine_line(config):
@@ -731,6 +744,7 @@ def api_routes(config, store, scheduler=None, *, release=None):
                 "model",
                 "auto_dream",
                 "gpus",
+                "handover",
                 "download_original",
                 "download_plan",
                 "remove_lesson",
@@ -921,6 +935,19 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     if row and row.get("support") == "unsupported":
                         await asyncio.to_thread(support, store, model, "pending")
                     return JSONResponse({"ok": True, "download_original": True})
+                elif action == "handover":
+                    # The user's own server: yes (Songe runs it) or not now.
+                    if payload.get("accept") is True:
+                        from .upstream.handover import take_over
+
+                        return JSONResponse(
+                            await take_over(config, store, store.root, scheduler)
+                        )
+                    if payload.get("accept") is not False:
+                        raise ValueError("accept: true or false")
+                    await asyncio.to_thread(store.set, "handover_declined", time.time())
+                    await asyncio.to_thread(store.set, "handover", None)
+                    return JSONResponse({"ok": True})
                 elif action == "gpus":
                     # The GPUs this model's Deep Dreams may use (Deep Dream panel).
                     from .models.registry import resolve, set_gpus
@@ -970,6 +997,10 @@ def api_routes(config, store, scheduler=None, *, release=None):
                     kind = payload.get("kind", "deep")
                     if kind not in {"quick", "deep"}:
                         raise ValueError("kind: quick | deep")
+                    if kind == "deep":
+                        from .upstream.handover import asked_again
+
+                        await asyncio.to_thread(asked_again, store)
                     return JSONResponse(
                         {"ok": True, "kind": kind} | await scheduler.dream(model, kind)
                     )
