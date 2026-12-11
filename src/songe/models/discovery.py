@@ -51,6 +51,11 @@ def folder_ref(path, upstream, serving_id=None):
     )
 
 
+def _env_dir(var, fallback):
+    value = os.environ.get(var, "").strip()
+    return Path(value) if value else fallback
+
+
 def lmstudio_downloads(home=None, os_name=None):
     home, os_name = Path(home or Path.home()), os_name or sys.platform
     # LM Studio currently keeps .lmstudio on every OS. Also accept the native
@@ -58,14 +63,14 @@ def lmstudio_downloads(home=None, os_name=None):
     settings = [home / ".lmstudio/settings.json"]
     if os_name == "win32":
         settings.append(
-            Path(os.environ.get("APPDATA", home / "AppData/Roaming"))
+            _env_dir("APPDATA", home / "AppData/Roaming")
             / "LM Studio/settings.json"
         )
     elif os_name == "darwin":
         settings.append(home / "Library/Application Support/LM Studio/settings.json")
     else:
         settings.append(
-            Path(os.environ.get("XDG_CONFIG_HOME", home / ".config"))
+            _env_dir("XDG_CONFIG_HOME", home / ".config")
             / "LM Studio/settings.json"
         )
     for path in settings:
@@ -144,14 +149,16 @@ def lmstudio(home=None, folder=None, os_name=None):
 
 
 def ollama(home=None, folder=None, *, url=None, transport=None):
+    env_models = os.environ.get("OLLAMA_MODELS", "").strip()
     root = Path(
         folder
-        or os.environ.get("OLLAMA_MODELS", Path(home or Path.home()) / ".ollama/models")
+        or env_models
+        or Path(home or Path.home()) / ".ollama/models"
     )
     if (
         folder is None
         and home is None
-        and "OLLAMA_MODELS" not in os.environ
+        and not env_models
         and not root.exists()
         and sys.platform.startswith("linux")
     ):
@@ -432,11 +439,9 @@ def _cached_path(value):
         return path
     # A served Hub id is resolved only from the existing cache; discovery must
     # never download weights or import transformers.
-    hub = Path(
-        os.environ.get(
-            "HF_HUB_CACHE",
-            Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "hub",
-        )
+    hub = _env_dir(
+        "HF_HUB_CACHE",
+        _env_dir("HF_HOME", Path.home() / ".cache/huggingface") / "hub",
     )
     repo = hub / ("models--" + value.replace("/", "--"))
     ref = repo / "refs/main"

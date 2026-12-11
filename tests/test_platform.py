@@ -475,3 +475,26 @@ def test_windows_memory_stops_before_the_page_file_fills_the_system_drive(tmp_pa
     assert platform.memory().pressure == "critical"
     platform.system_free = lambda: 30_000_000_000
     assert platform.memory().pressure == "normal"
+
+
+def test_blank_platform_env_vars_fall_back_to_defaults(tmp_path, monkeypatch):
+    import songe.platform as platforms
+
+    home = tmp_path / "home"
+    default_data = home / "default-data"
+    monkeypatch.setattr(
+        platforms, "current", lambda: SimpleNamespace(data_dir=lambda: default_data)
+    )
+    for blank in ("", "   "):
+        monkeypatch.setenv("SONGE_DATA_DIR", blank)
+        assert platforms.data_dir() == default_data.resolve()
+
+    linux = Linux(home, environ={"XDG_DATA_HOME": "", "XDG_CONFIG_HOME": "   "})
+    assert linux.data_dir() == home / ".local/share/songe"
+    assert linux.service().target == home / ".config/systemd/user/songe.service"
+
+    windows = Windows(
+        home, {"LOCALAPPDATA": "", "SystemDrive": "   "}, Kernel(), User()
+    )
+    assert windows.data_dir() == home / "AppData/Local/songe"
+    assert windows.swap_volume() == (Path("C:\\"), "the system drive")

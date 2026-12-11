@@ -101,14 +101,11 @@ def current() -> Platform:
 
 
 def data_dir(root=None):
+    configured = os.environ.get("SONGE_DATA_DIR", "").strip()
     selected = (
         root
         if root is not None
-        else (
-            Path(os.environ["SONGE_DATA_DIR"])
-            if "SONGE_DATA_DIR" in os.environ
-            else current().data_dir()
-        )
+        else (Path(configured) if configured else current().data_dir())
     )
     return Path(selected).expanduser().resolve()
 

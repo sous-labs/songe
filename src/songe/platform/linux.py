@@ -109,9 +109,8 @@ class Linux:
         self.psi_history = deque(maxlen=history)
 
     def data_dir(self):
-        return (
-            Path(self.environ.get("XDG_DATA_HOME", self.home / ".local/share")) / NAME
-        )
+        base = (self.environ.get("XDG_DATA_HOME") or "").strip()
+        return (Path(base) if base else self.home / ".local/share") / NAME
 
     def swap_volume(self):
         # Swap partitions and swap files have a fixed size here: paging
@@ -405,7 +404,8 @@ class Linux:
     def service(self):
         from .services import Systemd
 
+        config_home = (self.environ.get("XDG_CONFIG_HOME") or "").strip()
         return Systemd(
-            Path(self.environ.get("XDG_CONFIG_HOME", self.home / ".config"))
+            (Path(config_home) if config_home else self.home / ".config")
             / f"systemd/user/{NAME}.service"
         )

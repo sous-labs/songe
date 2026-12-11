@@ -90,14 +90,14 @@ class Windows:
         self.user = user if user is not None else ctypes.windll.user32
 
     def data_dir(self):
-        return (
-            Path(self.environ.get("LOCALAPPDATA", self.home / "AppData/Local")) / NAME
-        )
+        local = (self.environ.get("LOCALAPPDATA") or "").strip()
+        return (Path(local) if local else self.home / "AppData/Local") / NAME
 
     def swap_volume(self):
         """A system-managed page file grows on the system drive as memory
         runs short."""
-        return Path(self.environ.get("SystemDrive", "C:") + "\\"), "the system drive"
+        drive = (self.environ.get("SystemDrive") or "").strip() or "C:"
+        return Path(drive + "\\"), "the system drive"
 
     def idle_seconds(self):
         class LastInput(ctypes.Structure):
