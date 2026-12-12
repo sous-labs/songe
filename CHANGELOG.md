@@ -22,6 +22,7 @@ What changed in each release of Songe, from the pull requests merged into
 
 ### Learning
 - Claude Code compaction prompts, continued summaries and system reminders are kept out of user rules.
+- Multi-compaction sessions link reliably across segments, and compaction summaries and `/compact` commands are filtered out of lessons, practice scenes, Quick Dream moments, and judged prompts.
 - A Deep Dream interrupted while preparing its starting evaluation can be retried without replacing its saved Night.
 - Check: with Frontier distillation on, the answer in use gets one cloud
   verdict a Dream, not one per strength (#357); a first Dream reuses the
