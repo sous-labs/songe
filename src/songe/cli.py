@@ -216,13 +216,16 @@ def detect_agent_binding(home=None):
     return "", ""
 
 
-def opencode_is_v2(which=shutil.which, run=subprocess.run):
+def opencode_is_v2(which=None, run=None):
     """Whether the installed opencode is version 2 or later.
 
     Runs the path which() found: on Windows npm installs opencode.cmd, and
     CreateProcess cannot find that by its bare name (#449). An opencode that
     cannot say its version is treated like an older one, never stops init.
+    Looked up at call time, so a patched shutil.which or subprocess.run holds.
     """
+    which = which or shutil.which
+    run = run or subprocess.run
     executable = which("opencode")
     if not executable:
         return False

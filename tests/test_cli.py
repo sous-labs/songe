@@ -974,3 +974,25 @@ def test_an_opencode_that_cannot_run_does_not_stop_init():
     for run in (missing, hangs):
         assert opencode_is_v2(which=lambda name: "opencode", run=run) is False
     assert opencode_is_v2(which=lambda name: None, run=missing) is False
+
+
+def test_opencode_version_uses_which_and_run_as_patched(monkeypatch):
+    """Init tests patch shutil.which to hide installed agents; the version
+    check must see that patch, not the which() bound when cli was imported."""
+    import subprocess
+
+    from songe import cli
+
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="2.0.0\n")
+
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    assert cli.opencode_is_v2() is False
+    assert calls == []
+    monkeypatch.setattr(cli.shutil, "which", lambda name: "/opt/bin/opencode")
+    assert cli.opencode_is_v2() is True
+    assert calls == [["/opt/bin/opencode", "--version"]]
