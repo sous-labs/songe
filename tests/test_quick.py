@@ -861,7 +861,7 @@ def test_ten_sentences_in_the_users_own_words_fit_the_list(config, store):
     assert len(quick.active(store)) == 10
 
 
-def test_a_change_wanted_once_takes_two_conversations_and_a_standing_wish_one(config, store):
+def test_a_change_wanted_once_never_becomes_a_note_and_a_standing_wish_does_at_once(config, store):
     # Reading judged each user turn (prompts.TURN): that decides, whatever
     # label the lesson got.
     def said(sid, session, turn, lesson):
@@ -879,7 +879,11 @@ def test_a_change_wanted_once_takes_two_conversations_and_a_standing_wish_one(co
     said("r1", "a", "reaction", "State plainly that you are an AI assistant.")
     assert lessons() == {"Answer in Russian."}
     said("o2", "b", "once", "Keep the summary under a hundred words.")
-    assert {text.split(" under ")[0] for text in lessons()} == {"Answer in Russian.", "Keep the summary"}
+    said("o3", "c", "once", "Keep the summary under 100 words.")
+    assert lessons() == {"Answer in Russian."}
+    # The same wish stated as standing, once, is a new signal and a note.
+    said("w2", "d", "lasting", "Keep every summary under one hundred words.")
+    assert lessons() == {"Answer in Russian.", "Keep every summary under one hundred words."}
 
 
 def test_the_request_at_hand_wins_over_a_lesson():
@@ -921,7 +925,7 @@ def test_a_rule_shaped_sentence_follows_what_its_turn_was(config, store):
     said("r5", "a", "reaction", "I avoid dairy.", preference="I avoid dairy.")
     assert lessons() == {"Always answer in French.", "Never use tabs.", "I avoid dairy."}
     said("r6", "b", "once", "Do not include Lofi.")
-    assert lessons() == {"Always answer in French.", "Never use tabs.", "I avoid dairy.", "Do not include Lofi."}
+    assert lessons() == {"Always answer in French.", "Never use tabs.", "I avoid dairy."}
 
 
 def noted(store, sid, session, note, *, revision, turn="lasting"):
@@ -1027,9 +1031,9 @@ def test_two_notes_are_one_wish_only_when_the_model_says_so_both_ways_round(conf
     assert asyncio.run(reading.fold_same(store, Folding(same={comments: [1]}, one_wish={(uv, comments)}))) == 1
 
 
-def test_a_change_wanted_once_counts_in_each_conversation_however_it_was_worded(config, store):
-    # A change wanted once becomes a lesson when the wish comes up in a second
-    # conversation. Worded differently there, it used to count as another wish.
+def test_a_change_wanted_once_stays_out_however_it_was_worded_or_folded(config, store):
+    # A change wanted once is never a lesson, also when reading folds two
+    # wordings of it from two conversations into one wish.
     under, shorter = "Keep the summary under one hundred words.", "Write shorter summaries."
     noted(store, "o1", "a", under, revision=1, turn="once")
     noted(store, "o2", "b", shorter, revision=2, turn="once")
@@ -1038,8 +1042,9 @@ def test_a_change_wanted_once_counts_in_each_conversation_however_it_was_worded(
         return [c["text"] for c in quick.candidates(store, 30, config.quick_min_sessions)]
 
     assert not quick.similar(under, shorter) and lessons() == []
-    assert asyncio.run(reading.fold_same(store, Folding(same={shorter: [1]}, one_wish={(under, shorter)}))) == 1
-    assert lessons() == [f"{shorter} {under}"]
+    # Nothing to fold: one-offs are not candidates for a note at all.
+    assert asyncio.run(reading.fold_same(store, Folding(same={shorter: [1]}, one_wish={(under, shorter)}))) == 0
+    assert lessons() == []
 
 
 def test_a_place_holds_no_more_than_one_lesson_of_text(config, store):
