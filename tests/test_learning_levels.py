@@ -512,3 +512,25 @@ async def test_the_gpus_a_model_may_use_are_saved_per_model_and_reach_its_config
         bad = await client.post("/api/control", json={"action": "gpus", "model": "other", "gpus": []})
         assert bad.status_code == 400
     assert "gpus" not in registry.model_config(config, store, "other").torch_options
+
+
+async def test_a_pressed_deep_dream_asks_about_the_users_server_again(levels):
+    """Not now lasts until the user presses Deep Dream again; a Quick Dream
+    (which needs no training memory) leaves it."""
+    config, store, _ = levels
+
+    async def dream(model, kind):
+        return {}
+
+    app = create_app(config, store, scheduler=SimpleNamespace(active_model=None, dream=dream))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://localhost"
+    ) as client:
+        assert (await client.post("/api/control", json={"action": "handover", "accept": False})).status_code == 200
+        assert store.get("handover_declined")
+        await client.post("/api/control", json={"action": "dream", "model": "other", "kind": "quick"})
+        assert store.get("handover_declined")
+        await client.post("/api/control", json={"action": "dream", "model": "other", "kind": "deep"})
+        assert not store.get("handover_declined")
+        bad = await client.post("/api/control", json={"action": "handover", "accept": "maybe"})
+        assert bad.status_code == 400

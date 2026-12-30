@@ -440,3 +440,9 @@ mark.after { background: color-mix(in srgb, var(--p) 18%, transparent); }
 .source-conv { font-weight: 500; }
 .source-said { font-size: .75rem; }
 .source-more { display: block; padding-top: .375rem; font-size: .75rem; }
+
+.handover-command code { font-family: 'IBM Plex Mono', monospace; font-size: .8125rem; word-break: break-all; }
+.notice.handover { position: relative; flex-direction: column; align-items: flex-start; gap: .375rem; padding-right: 2.5rem; }
+.notice.handover > p { margin: 0; }
+.notice.handover > .notice-close { position: absolute; top: .75rem; right: .75rem; }
+.notice.handover .report-actions { display: flex; gap: 1rem; align-items: center; }
