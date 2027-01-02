@@ -3124,6 +3124,86 @@ def test_case_insensitive_tool_names_in_rules_and_views():
     assert views.call_line({"name": "Edit", "arguments": '{"path": "auth.py", "newString": "ok = True"}'}) == "Edit auth.py: ok = True"
 
 
+class _ReviewSuccessModel:
+    """Faked reader for read_session: the review finds one success (step 1,
+    "deploy ok"); the next user message, when there is one, classifies as
+    `reply_kind`."""
+
+    def __init__(self, reply_kind=None):
+        self.reply_kind = reply_kind
+
+    async def ask(self, prompt, schema, kind):
+        if kind == "review":
+            return {
+                "signals": [
+                    {"type": "success", "step": 1, "quote": "deploy ok", "why": "deploy succeeded"}
+                ]
+            }
+        if kind == "classify":
+            if self.reply_kind:
+                return {
+                    "parts": [
+                        {
+                            "says_something_is_wrong": True,
+                            "kind": "feedback",
+                            "type": self.reply_kind,
+                            "text": "That broke staging.",
+                        }
+                    ]
+                }
+            return {"parts": []}
+        if kind == "turn":
+            return {"standing": "no", "kind": "once", "wish": ""}
+        if kind == "responsible":
+            return {"steps": [1], "reason": "bad deploy"}
+        if kind == "lesson":
+            return {
+                "lesson": "Check staging health.",
+                "short": "Check staging health.",
+                "instance": "x",
+                "generality": "kind",
+                "verifiable": None,
+            }
+        return {}
+
+
+def _review_successes(items, reply_kind=None):
+    from songe.reading.extract import read_session
+
+    found = asyncio.run(read_session("s-review", items, [], _ReviewSuccessModel(reply_kind)))
+    return [s for s in found if s["type"] == "success" and s.get("from") == "review"]
+
+
+_DEPLOY_ITEMS = [
+    {"kind": "user", "content": "Deploy the service."},
+    {
+        "kind": "action",
+        "step": 1,
+        "exchange": 1,
+        "text": "",
+        "tool_calls": [{"id": "c1", "name": "bash", "arguments": '{"command": "./deploy.sh"}'}],
+    },
+    {"kind": "tool_result", "call": "c1", "step": 1, "tool": "bash", "content": "deploy ok"},
+]
+
+
+def test_review_success_confirmed_when_uncontradicted():
+    successes = _review_successes(_DEPLOY_ITEMS)
+    assert len(successes) == 1
+    assert successes[0]["item"] == 2
+    assert successes[0]["confirmed"] is True
+    assert successes[0]["contradicted_by"] is None
+
+
+def test_review_success_contradicted_by_user_correction():
+    items = _DEPLOY_ITEMS + [{"kind": "user", "content": "That broke staging."}]
+    successes = _review_successes(items, reply_kind="correction")
+    assert len(successes) == 1
+    assert successes[0]["item"] == 2
+    assert successes[0]["confirmed"] is False
+    assert successes[0]["contradicted_by"] == "the user's correction"
+
+
 def test_opencode_background_result_notifications_are_not_user_feedback():
     """OpenCode sends finished background work as a user-role message whose
     system prompt says these are harness input, not the user speaking
