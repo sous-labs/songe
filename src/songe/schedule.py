@@ -2462,39 +2462,44 @@ class ModelScheduler(Scheduler):
         arrives while it releases sends it back here to wait; nothing drops
         Songe's claim on an instance it did not release."""
         interval = getattr(self.installation_config, "guard_min_interval", 0.1)
-        while True:
-            held = self.press_loads.get(model)
-            if not held:
-                return
-            if held["used"]:
-                self.press_loads.pop(model, None)
-                logger.info("press_load_kept %s: the agent uses it", model)
-                return
-            if (
-                any(self.in_flight.values())
-                or model in (getattr(self, "reading_activity", None) or {})
-                or model in self.pressing
-            ):
-                await asyncio.sleep(interval)  # retried, never dropped
-                continue
+        try:
+            while True:
+                held = self.press_loads.get(model)
+                if not held:
+                    return
+                if held["used"]:
+                    self.press_loads.pop(model, None)
+                    logger.info("press_load_kept %s: the agent uses it", model)
+                    return
+                if (
+                    any(self.in_flight.values())
+                    or model in (getattr(self, "reading_activity", None) or {})
+                    or model in self.pressing
+                ):
+                    await asyncio.sleep(interval)  # retried, never dropped
+                    continue
 
-            def still_ours(held=held):
-                # Checked again right before the unload and while it waits:
-                # any request admitted meanwhile (its model not known yet)
-                # stops it, and the loop above decides.
-                return not held["used"] and not any(self.in_flight.values())
+                def still_ours(held=held):
+                    # Checked again right before the unload and while it waits:
+                    # any request admitted meanwhile (its model not known yet)
+                    # stops it, and the loop above decides.
+                    return not held["used"] and not any(self.in_flight.values())
 
-            try:
-                released = await self.upstream.unload(held["version"], still=still_ours)
-            except Exception as exc:
-                logger.warning("press_release_failed %s: %s", model, exc)
+                try:
+                    released = await self.upstream.unload(held["version"], still=still_ours)
+                except Exception as exc:
+                    logger.warning("press_release_failed %s: %s", model, exc)
+                    self.press_loads.pop(model, None)
+                    return
+                if released is False:
+                    await asyncio.sleep(interval)  # interrupted by a request: wait, then decide again
+                    continue
+                logger.info("press_released %s", held["version"]["identifier"])
                 self.press_loads.pop(model, None)
                 return
-            if released is False:
-                continue  # interrupted by a request: wait, then decide again
-            logger.info("press_released %s", held["version"]["identifier"])
-            self.press_loads.pop(model, None)
-            return
+        finally:
+            if self.release_tasks.get(model) is asyncio.current_task():
+                self.release_tasks.pop(model, None)
 
     def dream_blocked(self, model):
         """Why Dream can do nothing for this model right now, or None."""
@@ -3632,6 +3637,20 @@ class ModelScheduler(Scheduler):
                     # next_model is tick's own gate: a candidate tick would
                     # actually start (enough kept practice, calibration
                     # growth, or measuring), never a premature yield.
+                    _missing = object()
+                    supervisor = getattr(self.upstream, "supervisor", None)
+                    has_supervisor_config = hasattr(supervisor, "config")
+                    prev_supervisor_config = (
+                        getattr(supervisor, "config", _missing)
+                        if has_supervisor_config
+                        else _missing
+                    )
+                    previous = (
+                        self.active_model,
+                        self.config,
+                        self.store,
+                        self.current_version,
+                    )
                     try:
                         ready = await self.next_model()
                     except asyncio.CancelledError:
@@ -3640,7 +3659,22 @@ class ModelScheduler(Scheduler):
                         logger.warning("yield_check_failed", exc_info=True)
                         ready = None
                     finally:
-                        self.active_model = None
+                        (
+                            self.active_model,
+                            self.config,
+                            self.store,
+                            self.current_version,
+                        ) = previous
+                        # The probe's enough() cached the other model's
+                        # answer; dropping the key forces a fresh enough()
+                        # instead of pairing the restored key with it.
+                        self._experience_revision = None
+                        if has_supervisor_config:
+                            if prev_supervisor_config is _missing:
+                                if hasattr(supervisor, "config"):
+                                    delattr(supervisor, "config")
+                            else:
+                                supervisor.config = prev_supervisor_config
                     if ready is not None:
                         return done
             return done
