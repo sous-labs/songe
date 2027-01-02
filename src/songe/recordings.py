@@ -83,7 +83,7 @@ def dedupe(store, stop=None):
                     if refs is None:
                         continue  # nothing large or repeated in it
                     back = parts.unpack(db, skeleton, refs)
-                    if json.dumps(back) != json.dumps(value):
+                    if back is not value and json.dumps(back) != json.dumps(value):
                         # Never replace a recording by something that reads
                         # back differently: it stays as it is (its unused
                         # parts are collected later).
@@ -388,8 +388,10 @@ def compact(store, minimum=COMPACT_MIN_BYTES):
         # Parts nothing uses any more (normally collected where they were
         # freed); safe in one write transaction: a part and the row using it
         # are always written together.
-        db.execute("BEGIN IMMEDIATE")
-        parts.collect(db)
+        has_orphan = db.execute("SELECT 1 FROM part_uses WHERE n<=0 LIMIT 1").fetchone()
+        if has_orphan:
+            db.execute("BEGIN IMMEDIATE")
+            parts.collect(db)
     used, free, mode = sizes(store)
     if free < minimum:
         return 0

@@ -549,7 +549,7 @@ class Store:
 
     def exchanges(self):
         with self.connect() as db, parts.snapshot(db):
-            cache = {}
+            cache = parts.PartCache()
             return [
                 {k: v for k, v in dict(r).items() if k != "refs"}
                 | {
@@ -1000,7 +1000,7 @@ class Store:
                             self.model_id,
                         ),
                     )
-            cache = {}
+            cache = parts.PartCache()
             for row in db.execute(
                 "SELECT * FROM steps WHERE retired_at IS NULL"
             ).fetchall():
@@ -1116,7 +1116,7 @@ class Store:
                 + (" AND s.split=?" if split else ""),
                 (*params, split) if split else params,
             ).fetchall()
-            cache = {}
+            cache = parts.PartCache()
             return [parts.payload(db, row, cache) for row in rows]
 
     def reconstruct(self, public_model=None, batch=32):
@@ -1164,9 +1164,10 @@ class Store:
                 for eid in ids
                 if (r := db.execute("SELECT * FROM exchanges WHERE id=?", (eid,)).fetchone()) is not None
             ]
+            cache = parts.PartCache()
             for raw in rows:
                 turned = False
-                cache = {}
+                cache.clear()
                 db.execute("SAVEPOINT recording")
                 try:
                     row = dict(raw) | {
@@ -1724,7 +1725,7 @@ class Store:
                 ]
                 if not dirty_ids:
                     break
-                cache = {}
+                cache = parts.PartCache()
                 placeholders = ",".join("?" * len(dirty_ids))
                 for saved in db.execute(
                     f"SELECT * FROM steps WHERE id IN ({placeholders}) AND retired_at IS NULL",

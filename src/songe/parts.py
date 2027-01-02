@@ -26,6 +26,7 @@ any more can be deleted (`collect`).
 
 import hashlib
 import json
+import sys
 from contextlib import contextmanager
 
 REQUEST_LISTS = ("messages",)
@@ -41,6 +42,8 @@ CHUNK = 500
 # requests). Beyond this the cache starts over: a scan of every step must
 # not hold the whole store in memory.
 CACHE_LIMIT = 20000
+CACHE_MAX_BYTES = 64 * 1024 * 1024
+CACHE_MAX_ITEM_BYTES = 4 * 1024 * 1024
 
 TABLES = ("exchanges", "steps")
 
@@ -144,19 +147,58 @@ def pack(db, value, lists):
     return json.dumps(skeleton), json.dumps(refs)
 
 
+def _body_size(value):
+    if isinstance(value, (bytes, bytearray)):
+        return len(value)
+    if isinstance(value, str):
+        return len(value)
+    return sys.getsizeof(value)
+
+
+class PartCache(dict):
+    """The bodies one load keeps decoded-ready: {part id: JSON text}, with
+    the running byte count of what it holds, so a long scan never
+    re-measures a full cache to know its size."""
+
+    _bytes: int = 0
+
+    def __setitem__(self, key, value):
+        if key in self:
+            self._bytes -= _body_size(self[key])
+        self._bytes += _body_size(value)
+        super().__setitem__(key, value)
+
+    def clear(self):
+        self._bytes = 0
+        super().clear()
+
+
 def bodies(db, ids, cache=None):
     """{id: JSON text} for these part ids (cache: shared across one load)."""
-    cache = {} if cache is None else cache
-    if len(cache) > CACHE_LIMIT:
-        cache.clear()  # a long scan never holds every recording in memory
-    for chunk in _chunks({i for i in ids if i not in cache}):
-        cache.update(
-            db.execute(
-                f"SELECT id, body FROM parts WHERE id IN ({','.join('?' * len(chunk))})",
-                chunk,
-            )
-        )
-    return cache
+    if cache is None:
+        cache = PartCache()
+    elif not isinstance(cache, PartCache):
+        # A plain dict cannot keep a byte count; adopt what it holds.
+        cache = PartCache(cache)
+        cache._bytes = sum(_body_size(v) for v in cache.values())
+    if len(cache) > CACHE_LIMIT or cache._bytes > CACHE_MAX_BYTES:
+        cache.clear()  # a long scan never holds the whole store in memory
+    id_list = list(ids)
+    result = {i: cache[i] for i in id_list if i in cache}
+    for chunk in _chunks(i for i in id_list if i not in cache):
+        rows = db.execute(
+            f"SELECT id, body FROM parts WHERE id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        ).fetchall()
+        for part_id, body in rows:
+            result[part_id] = body
+            size = _body_size(body)
+            if size > CACHE_MAX_ITEM_BYTES:
+                continue  # one huge part never fills the cache
+            if len(cache) >= CACHE_LIMIT or cache._bytes + size > CACHE_MAX_BYTES:
+                cache.clear()
+            cache[part_id] = body
+    return result
 
 
 def unpack(db, text, refs, cache=None):
