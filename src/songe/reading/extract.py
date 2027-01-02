@@ -13,7 +13,7 @@ import re
 
 from . import prompts as P
 from .rules import extract as rule_signals
-from .rules import voiced
+from .rules import user_text, voiced
 from .views import (
     call_line,
     events,
@@ -74,16 +74,6 @@ ATTEMPT_LINES = 40
 # approvals, so they are still classified).
 KEEP_GOING = re.compile(
     r"(please\s+)?(continue|go on|keep going|carry on|proceed|resume|next)(\s+please)?[.!]*", re.I
-)
-# OpenCode, a coding-agent harness seen in recorded Songe sessions, reports
-# finished background work as a user-role <background-result> message: its
-# system prompt puts it plainly ("Background work is reported as harness
-# input: user-role messages containing <background-result> XML. They are not
-# the user speaking"). The message carries kind/id/state/command attributes
-# and a multiline body; only a closed block is stripped, so an unclosed tag
-# cannot swallow the rest of a real user's message.
-BACKGROUND_RESULT = re.compile(
-    r"<background-result\b[^>]*>.*?</background-result\s*>", re.I | re.S
 )
 
 
@@ -330,7 +320,7 @@ class Session:
         for e in events(items, rules):
             if e["kind"] == "user":
                 turn = last_user_item(items, e["item"])
-                cleaned = BACKGROUND_RESULT.sub("", e["text"]).strip()
+                cleaned = user_text(e["text"])
                 if not cleaned:
                     # Only an OpenCode background-result notification: the
                     # harness speaking, not user feedback to classify.
@@ -549,7 +539,7 @@ async def stated_preferences(items, model):
             continue
         for sentence in preference_sentences(it.get("content")):
             answer = await model.ask(
-                P.PREFERENCE.format(before=said, message=clip(it["content"], 1200), sentence=sentence),
+                P.PREFERENCE.format(before=said, message=clip(user_text(it["content"]), 1200), sentence=sentence),
                 P.PREFERENCE_SCHEMA,
                 "preference",
             )

@@ -212,6 +212,14 @@ CONDITIONAL = re.compile(r"^(please\s+)?(when|whenever|if)\b[^,.;]{3,80},\s*(ple
 # Only closed blocks are stripped: an unclosed opener must not swallow the
 # rest of the message, and a reminder is treated as harness context only when
 # it stands at the very start of the message (to end of its line).
+# OpenCode, a coding-agent harness seen in recorded Songe sessions, reports
+# finished background work as a user-role <background-result> message: its
+# system prompt puts it plainly ("Background work is reported as harness
+# input: user-role messages containing <background-result> XML. They are not
+# the user speaking"). The message carries kind/id/state/command attributes
+# and a multiline body; only a closed block is stripped, so an unclosed tag
+# cannot swallow the rest of a real user's message.
+BACKGROUND_RESULT = re.compile(r"<background-result\b[^>]*>.*?</background-result\s*>", re.I | re.S)
 HARNESS_TAGS = (
     r"task-notification|system-reminder|local-command-caveat|"
     r"command-message|SYSTEM_MESSAGE|CONTEXT_SUMMARY|user-notification"
@@ -234,13 +242,16 @@ def is_harness_wrapper(text):
     raw = str(text or "").strip()
     if not raw:
         return False
-    return bool(HARNESS_WRAPPER_BLOCK.search(raw) or UNCLOSED_HARNESS_AT_START.match(raw)) and not user_text(raw)
+    return bool(
+        HARNESS_WRAPPER_BLOCK.search(raw) or BACKGROUND_RESULT.search(raw) or UNCLOSED_HARNESS_AT_START.match(raw)
+    ) and not user_text(raw)
 
 
 def user_text(text):
-    """Remove harness wrappers/reminders while retaining the user's surrounding text."""
+    """Remove harness wrappers, reminders, and background results while retaining the user's surrounding text."""
     body = str(text or "")
     body = HARNESS_WRAPPER_BLOCK.sub("", body)
+    body = BACKGROUND_RESULT.sub("", body)
     # Strip repeated leading unclosed harness openers (e.g. truncated <task-notification> lines).
     while True:
         stripped = UNCLOSED_HARNESS_AT_START.sub("", body)
@@ -370,7 +381,10 @@ def preference_sentences(text, limit=3):
     "I avoid dairy, what can I cook tonight?" is a statement and then a
     question: the statement is the candidate. Chinese runs clauses together
     with commas ("我对花生过敏，推荐点别的"), so there the clause is."""
-    out, whole, pos = [], unquoted(str(text or "").strip()), 0
+    body = user_text(text)
+    if summary_context(body):
+        return []
+    out, whole, pos = [], unquoted(body), 0
     for part in PARTS.split(whole):
         at = whole.find(part, pos)
         pos = at + len(part) if at >= 0 else pos
