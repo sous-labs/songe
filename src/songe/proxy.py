@@ -37,6 +37,7 @@ HOP = {
     b"upgrade",
 }
 CAPTURE_LIMIT = 16 * 1024 * 1024
+_now = time.monotonic  # patchable clock: tests patch this, not the shared time module
 
 
 def headers(raw, changed=False):
@@ -354,6 +355,8 @@ def create_app(config=None, store=None, client=None, scheduler=None):
     refresh_task = None
     refresh_revision = 0
     pending_bytes = 0
+    last_queue_full_log = float("-inf")
+    suppressed_queue_full = 0
 
     def queue_refresh():
         nonlocal refresh_task, refresh_revision
@@ -391,7 +394,7 @@ def create_app(config=None, store=None, client=None, scheduler=None):
         refresh_task = asyncio.create_task(refresh())
 
     def queue_record(*args, capture_bytes):
-        nonlocal pending_bytes
+        nonlocal pending_bytes, last_queue_full_log, suppressed_queue_full
 
         async def save():
             nonlocal pending_bytes
@@ -413,7 +416,16 @@ def create_app(config=None, store=None, client=None, scheduler=None):
             tasks.add(task)
             task.add_done_callback(tasks.discard)
         else:
-            logger.error("experience_queue_full")
+            now = _now()
+            if now - last_queue_full_log >= 60.0:
+                logger.error(
+                    "experience_queue_full suppressed_since_last_log=%d",
+                    suppressed_queue_full,
+                )
+                last_queue_full_log = now
+                suppressed_queue_full = 0
+            else:
+                suppressed_queue_full += 1
 
     @asynccontextmanager
     async def lifespan(app):
