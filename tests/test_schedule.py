@@ -740,3 +740,24 @@ async def test_a_wait_for_memory_stays_open_across_ticks(config, store, monkeypa
         await scheduler.tick()
     lines = [r.getMessage() for r in caplog.records if "memory_wait" in r.getMessage()]
     assert len(lines) == 2 and lines[1].startswith("memory_wait_over")
+
+
+async def test_model_scheduler_tick_honors_paused_early(config, store, monkeypatch):
+    """Paused skips the learning work (reading, review, Dreams) but not the
+    recordings' upkeep: recording continues while paused, so the size limit
+    (recordings.tidy) still has to run."""
+    from songe import recordings, schedule
+    from songe.schedule import ModelScheduler
+
+    monkeypatch.setattr(schedule, "probe", lambda _platform: good())
+    tidied = []
+    monkeypatch.setattr(recordings, "tidy", lambda *_a, **_kw: tidied.append(1))
+    monkeypatch.setattr(
+        store, "traffic_times", lambda *_a, **_kw: pytest.fail("traffic_times should not run when paused")
+    )
+    store.set("paused", True)
+    scheduler = ModelScheduler(config, store, None)
+    await scheduler.tick()
+    assert scheduler.reason == "learning is paused"
+    assert tidied
+
