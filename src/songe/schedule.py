@@ -1792,6 +1792,10 @@ class Scheduler:
 
     async def close(self):
         self.stopping = True
+        task = getattr(self, "_startup_reading_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         if self.runner:
             self.runner.cancel()
             await asyncio.gather(self.runner, return_exceptions=True)
@@ -1842,18 +1846,12 @@ def heldout_short(config, store):
 class ModelScheduler(Scheduler):
     """One guarded worker and admission lock, with a separate learner per model."""
 
-    async def start(self):
-        await super().start()
-        from .models import registry
-        from .reading import store as reading
-
-        # Once per start: what was read from sessions that no longer exist
-        # (merged into another, or found to be an agent's own call) goes.
-        for row in registry.entries(self.installation_store):
+    async def _run_startup_reading(self, entries, reading):
+        for row in entries:
+            if self.stopping:
+                return
             try:
                 learner = self.installation_store.scoped(row["id"])
-                self.recover_pressed(row["id"], learner)
-                self.clear_stale_waits(row["id"], learner)
                 vanished = await asyncio.to_thread(reading.forget_vanished, learner)
                 if vanished:
                     logger.info("forgot_vanished_sessions %s of %s", vanished, row["id"])
@@ -1866,8 +1864,29 @@ class ModelScheduler(Scheduler):
                 placed = await asyncio.to_thread(reading.place_rules, learner)
                 if placed:
                     logger.info("placed_rules %s of %s", placed, row["id"])
+            except asyncio.CancelledError:
+                raise
             except Exception:
                 logger.warning("forget_vanished_failed", exc_info=True)
+
+    async def start(self):
+        await super().start()
+        from .models import registry
+        from .reading import store as reading
+
+        entries = list(registry.entries(self.installation_store))
+        # Once per start: what was read from sessions that no longer exist
+        # (merged into another, or found to be an agent's own call) goes.
+        for row in entries:
+            try:
+                learner = self.installation_store.scoped(row["id"])
+                self.recover_pressed(row["id"], learner)
+                self.clear_stale_waits(row["id"], learner)
+            except Exception:
+                logger.warning("forget_vanished_failed", exc_info=True)
+        self._startup_reading_task = asyncio.create_task(
+            self._run_startup_reading(entries, reading)
+        )
 
     def __init__(self, config, store, upstream, platform=None):
         from .models import registry
@@ -1885,6 +1904,7 @@ class ModelScheduler(Scheduler):
         self.pressing = set()  # models whose Quick Dream press is getting ready
         self.release_tasks = {}
         self.deep_cancelled_at = float("-inf")  # monotonic time of the last Cancel
+        self._startup_reading_task = None
         super().__init__(config, store, upstream, platform)
 
     def deep_quiet(self):
